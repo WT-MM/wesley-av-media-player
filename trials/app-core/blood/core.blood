@@ -1,21 +1,362 @@
-/// A core that does nothing, to show that the seam works. To be written.
+/// The core of a window. An event changes what is wished; then `settle` tells the engine the difference.
 namespace core
 
-pub struct Core { volume: f64 }
+pub struct Window {
+    ids: Numbers
+    volume: f64
+    muted: bool
+    rate: f64
+    device: Device
+    format: Format
+    prefs: Prefs
+    queue: Queue
+    asked: Option<Asked>
+    session: Option<Session>
+}
 
-fn Core.new() -> Core { Core { volume: 1.0 } }
+/// Linear, for a file and a job do not just vanish.
+pub linear struct Core { w: Window, file: Option<File>, job: Option<Job> }
 
-fn Core.update(mut c: Core, move event: Event, mut out: Vec<Effect>) {
-    match move event {
-        .Volume { to } => { c.volume = to }
-        _ => {}
+pub fn Core.new() -> Core {
+    let prefs = Prefs {
+        at_end: .Stop, keep_pitch: true, maximum_volume: 2.0, remember_volume: false, remember_rate: false, remember_rotation: false,
+        captions_for_deaf: false, translate_to: "", translates: false,
+    }
+    Core {
+        w: Window {
+            ids: Numbers { last: 0 }, volume: 1.0, muted: false, rate: 1.0, device: Device { id: 0, pinned: false, name: "auto" }, format: .Mp4H264,
+            prefs, queue: Queue.new(), asked: .None, session: .None,
+        },
+        file: .None, job: .None,
     }
 }
 
-fn Core.view(c: Core) -> View {
-    View {
-        file: .None, volume: c.volume, muted: false, rate: 1.0, format: .Mp4H264,
-        queue: Vec.new<str>(), current: 0, next: false, previous: false, repeat: .Off, folder_queue: true, listing: false,
-        job: .None, asking: false,
+/// The window is gone; nobody hears what there would be to say.
+pub fn Core.end(move c: Core) {
+    let Core { file, job, .. } = move c
+    let news = core.news.News.new()
+    if move file is .Some(f) { let _ = f.leave(true, mut job, mut news) }
+    if move job is .Some(j) { let Job { .. } = move j }
+}
+
+/// What a report or a message about a job is about has to be there still (rules 2 and 67).
+fn Event.is_due(e: Event, w: Window, job: Option<Job>) -> bool {
+    let session: u64 = if w.session is .Some(s) { s.number } else { 0 }
+    let opened = if w.session is .Some(s) { s.live.is_some() } else { false }
+    let running: u64 = if job is .Some(j) { j.number } else { 0 }
+    match e {
+        .Opened { session: n, .. } | .Listed { session: n, .. } | .SawCaptions { session: n } | .Failed { session: n, .. } => n == session && n != 0
+        .AudioIs { session: n, .. } | .At { session: n, .. } | .SeekDone { session: n, .. } | .SeekFailed { session: n, .. }
+            | .PreviewDone { session: n, .. } | .Ended { session: n } => n == session && opened
+        .MadeTrack { job: n, .. } | .JobHeard { job: n, .. } | .JobAsks { job: n, .. } | .JobEnded { job: n, .. } => n == running && n != 0
+        _ => true
+    }
+}
+
+pub fn Core.update(move c: Core, move e: Event, mut out: Vec<Effect>) -> Core {
+    let Core { w, file, job } = move c
+    if e.is_due(w, job) {
+        let news = core.news.News.new()
+        if e is .At { .. } {
+            // The one that comes all the time changes no wish, unless a loop turns.
+            if on_time(mut w, mut file, e, mut news) { settle(mut w, mut file, mut out) }
+        } else {
+            let before = record(file, w)
+            // Opening puts remembered things back, and a list fills in ids and places.
+            let saves = !(e is .Open { .. } | .Tracks { .. } | .Listed { .. })
+            try { on(mut w, mut file, mut job, move e, mut news)? } catch { why => { news.tell(.Refused(why)) } }
+            if saves && before is .Some(old) && record(file, w) is .Some(new) && old.0 == new.0 && old.1 != new.1 {
+                if file is .Some(f) { news.save_memory(f.source.name, new.1.clone()) }
+            }
+            settle(mut w, mut file, mut out)
+        }
+        news.into(mut out)
+    }
+    Core { w, file, job }
+}
+
+/// What is remembered of a local file, and the entry it is about.
+fn record(file: Option<File>, w: Window) -> Option<(u32, Memory)> {
+    let .Some(f) = file else { return .None }
+    if !f.source.local { return .None }
+    let p = f.picture
+    .Some((if f.entry == 0 { 1 } else { f.entry }, Memory {
+        audio: f.stored_audio(), text: f.stored_text(), text_delay: f.text_delay, repeats: f.looping.span(), volume: .Some(w.volume), rate: .Some(w.rate),
+        turned: .Some(Turned { turns: p.turns, flip_h: p.flip_h, flip_v: p.flip_v }),
+    }))
+}
+
+fn on_time(mut w: Window, mut file: Option<File>, e: Event, mut news: core.news.News) -> bool {
+    let .At { seconds, left, .. } = e else { return false }
+    match move file {
+        .None => {
+            file = .None
+            false
+        }
+        .Some(f) => {
+            let back = f.goes_on(seconds, left, w.rate, mut w.ids, mut news)
+            file = .Some(f)
+            back
+        }
+    }
+}
+
+/// What empties or fills the window, and what is about jobs; all else is for the file, or for the window.
+fn on(mut w: Window, mut file: Option<File>, mut job: Option<Job>, move e: Event, mut news: core.news.News) fails { Why } {
+    match move e {
+        .Open { source, memory, resume, text } => {
+            let kept = Kept.new()
+            let again = false
+            if move file is .Some(f) {
+                again = f.source.name == source.name
+                let left = f.leave(!again, mut job, mut news)
+                if again { kept = move left }
+            }
+            if !again {
+                come_back(mut job, source.name, mut kept)
+                if source.local { news.read(source.name, if memory is .Some(m) && m.text is .Beside(path) { path.clone() } else { "" }) }
+            }
+            if memory is .Some(m) { w.put_back(m) }
+            let given = w.queue.open(source, mut news)
+            given.append_move(move text)
+            let number = w.ids.next()
+            let f = File.new(number, move source, memory, resume, move kept, w.prefs, mut w.ids)
+            for path in given { f.give(path, mut job) }
+            file = .Some(f)
+        }
+        .Close => {
+            if move file is .Some(f) { let _ = f.leave(true, mut job, mut news) }
+            file = .None
+        }
+        .Failed { reason, .. } => {
+            if move file is .Some(f) {
+                let source = f.source.name.clone()
+                let _ = f.leave(true, mut job, mut news)
+                news.tell(.OpenFailed { source, reason })
+            }
+            file = .None
+            w.session = .None
+        }
+        .ExportTo(path) => export_to(mut w.asked, mut job, move path, mut w.ids, mut news)?
+        .CaptionsTo(path) => captions_to(mut w.asked, mut job, move path, mut w.ids, mut news)?
+        .AskedNowhere => { w.asked = .None }
+        .CancelJob => { if job is .Some(j) { news.cancel(j.number) } }
+        .MadeTrack { track, path, language, complete, .. } => made(mut job, mut file, track, move path, move language, complete, w.prefs)
+        .JobEnded { end, .. } => {
+            if move job is .Some(j) { j.end(mut file, move end, mut news) }
+            job = .None
+        }
+        .JobAsks { question, .. } => {
+            if move job is .Some(j) {
+                if !j.questions.contains(question) {
+                    news.ask(j.number, question.clone())
+                    j.questions.push(question)
+                }
+                job = .Some(j)
+            } else { job = .None }
+        }
+        other => {
+            match move file {
+                .None => {
+                    file = .None
+                    w.on(move other, mut news)?
+                }
+                .Some(f) => {
+                    let refused = try f.on(mut w, mut job, move other, mut news)
+                    file = .Some(f)
+                    if refused is .Err(why) { fail why }
+                }
+            }
+        }
+    }
+}
+
+/// Rule 54. To put the volume back does not unmute.
+fn Window.put_back(mut w: Window, m: Memory) {
+    if w.prefs.remember_volume && m.volume is .Some(v) && within(v, 0.0, w.prefs.maximum_volume) is .Some(volume) { w.volume = volume }
+    if w.prefs.remember_rate && m.rate is .Some(r) && rate(r) is .Some(x) { w.rate = x }
+}
+/// To the nearest 1/64.
+fn rate(x: f64) -> Option<f64> { if within(x, 0.25, 4.0) is .Some(r) { .Some((r * 64.0).round() / 64.0) } else { .None } }
+
+/// A subtitle file that a person adds or opens with the file.
+fn File.give(mut f: File, path: str, mut job: Option<Job>) {
+    f.add(path, false)
+    f.choose_text(.Some(beside_key(path)), mut job)
+}
+/// A person chooses subtitles.
+fn File.choose_text(mut f: File, key: Option<TrackKey>, mut job: Option<Job>) {
+    f.choose(key)
+    withdraw_offers(mut job, f.source.name)
+}
+
+/// Events about the file that is there.
+fn File.on(mut f: File, mut w: Window, mut job: Option<Job>, move e: Event, mut news: core.news.News) fails { Why } {
+    let ready = if w.session is .Some(s) { s.live.is_some() } else { false }
+    match move e {
+        .Checkpoint => f.save_position(mut news)
+        .Play => f.play(mut w.ids)
+        .Pause => f.motion.pause()
+        .Toggle => { if f.motion.play is .On { f.motion.pause() } else { f.play(mut w.ids) } }
+        .Seek(to) => { if place(to) is .Some(p) { f.seek(p, mut w.ids) } }
+        .Skip(by) => { if place(f.here() + by) is .Some(p) { f.seek(p, mut w.ids) } }
+        .Step(direction) => f.step(direction, ready, mut w.ids)
+        .Drag(to) => { if place(to) is .Some(p) { f.motion.drag_to(p.within(f.end()), mut w.ids) } }
+        .DragEnd(to) => f.drag_end(to, mut w.ids)
+        .GoChapter(index) => f.go_chapter(.Some(index.to_u64()), mut w.ids, mut news)
+        .NextChapter => f.go_chapter(f.next_chapter(), mut w.ids, mut news)
+        .PreviousChapter => f.go_chapter(f.previous_chapter(), mut w.ids, mut news)
+
+        .ChooseAudio(id) => { if f.audio_ids().contains(id) { f.tracks.audio = .Some(TrackPlace { id, place: 0 }) } }
+        .ChooseText(key) => {
+            let there = if key is .Some(k) { f.is_listed(k) } else { true }
+            if there { f.choose_text(key, mut job) }
+        }
+        .ToggleText => {
+            let key = f.toggled(w.prefs)?
+            f.choose_text(key, mut job)
+        }
+        .AddText(path) => f.give(path, mut job)
+        .TextDelay(to) => { f.text_delay = delay(to, 60.0) ?? f.text_delay }
+        .AudioDelay(to) => { if f.facts is .Some(facts) && !facts.delays_audio { } else { f.audio_delay = delay(to, 10.0) ?? f.audio_delay } }
+        .CaptionLanguage(code) => put(mut f.tracks.spoken, f.tracks.plays, move code)
+
+        .Turn(quarters) => f.turn(quarters)
+        .Flip(horizontal) => { if horizontal { f.picture.flip_h = !f.picture.flip_h } else { f.picture.flip_v = !f.picture.flip_v } }
+        .ResetPicture => { f.picture = Picture { turns: 0, flip_h: false, flip_v: false, ..f.picture } }
+        .Deinterlace(on) => { if f.facts is .Some(facts) && !facts.deinterlaces { } else { f.picture.deinterlace = on } }
+
+        .LoopKey => f.set_loop(f.looping.key(f.here()), mut w.ids, mut news)
+        .LoopPoint { end, at } => {
+            if place(at) is .Some(p) {
+                let to = p.within(f.end())
+                f.set_loop(if end { f.looping.ending(to) } else { f.looping.starting(to) }, mut w.ids, mut news)
+            }
+        }
+        .LoopRange { a, b } => {
+            if place(a) is .Some(p) && place(b) is .Some(q) { f.set_loop(between(p.within(f.end()), q.within(f.end())), mut w.ids, mut news) }
+        }
+        .ClearLoop => { if !(f.looping is .None) { f.set_loop(.Some(.None), mut w.ids, mut news) } }
+
+        .EditFrom(to) => { if place(to) is .Some(p) { f.edit_from(p) } }
+        .EditTo(to) => { if place(to) is .Some(p) { f.edit_to(p) } }
+        .EditCrop(crop) => f.edit_crop(crop)
+        .EditSpeed(to) => { f.edit.speed = within(to, 0.0625, 16.0) ?? f.edit.speed }
+        .EditPitch(keep) => { f.edit.keep_pitch = keep }
+
+        .Previous if f.here() > 3.0 => f.seek(START, mut w.ids)
+        .Jump(index) if index == w.queue.current => f.seek(START, mut w.ids)
+        .Folder { path, names } => {
+            w.queue.listed(path, names, mut news)
+            // The end of the file waited for this list (rule 46).
+            if f.motion.play is .Over(true) && w.queue.neighbours.is_none() {
+                f.motion.play = .Over(false)
+                if w.queue.goes_on(w.prefs.at_end) { w.queue.go_to(w.queue.next(w.prefs.at_end), mut news) }
+            }
+        }
+
+        .AskExport => {
+            if job.is_some() { fail .Busy }
+            f.may_export(w.format)?
+            let e = f.edit
+            let order = ExportOrder {
+                source: f.source.clone(), start: e.from, to: e.to ?? f.end(), speed: e.speed, keep_pitch: e.keep_pitch, crop: e.crop.clone(), picture: f.shown_picture(),
+                format: w.format.clone(), audio: if f.audio_place() is .Some(t) { t.place } else { 0 },
+            }
+            w.asked = .Some(.Export(order))
+            news.ask_where(false)
+        }
+        .AskCaptions => {
+            if job.is_some() { fail .Busy }
+            let order = CaptionOrder {
+                source: f.source.clone(), duration: f.end(), audio: if f.audio_place() is .Some(t) { t.place } else { 0 },
+                language: f.caption_language(), translate_to: w.prefs.translate_to.clone(),
+            }
+            w.asked = .Some(.Captions { order, audio: f.tracks.plays })
+            news.ask_where(true)
+        }
+        .Translate(to) => f.translate(w.prefs, mut job, move to, mut w.ids, mut news)?
+        .JobHeard { language, .. } => { if job is .Some(j) && j.source == f.source.name { put(mut f.kept.heard, j.audio, move language) } }
+
+        .Tracks { source, known, audio, text, chapters } => {
+            if known && f.source.local && f.source.name == source { f.kept.lists = .Some(Lists { audio, text, chapters }) }
+        }
+        .Beside { source, files } => {
+            if f.source.local && f.source.name == source { for b in files { f.add(b.path, b.exact) } }
+        }
+        .TextUnreadable(key) => {
+            if f.is_listed(key) {
+                if key.origin is .Beside { f.drop(key) }
+                news.tell(.TextUnreadable(move key))
+            }
+        }
+
+        .Opened { entry, at, facts, .. } => {
+            if w.session.take() is .Some(s) {
+                f.opened(mut s, entry, at, move facts, w.rate, mut w.ids, mut news)
+                w.session = .Some(move s)
+            }
+        }
+        .Listed { audio, text, chapters, .. } => { f.tracks.listed = Lists { audio, text, chapters } }
+        .AudioIs { asked, id, .. } => f.hear_audio(asked, id, mut news)
+        .SawCaptions(_) => { f.tracks.captions = true }
+        .SeekDone { seek, seconds, .. } => {
+            if w.session is .Some(s) && s.live is .Some(live) { f.motion.answered(live, seek) }
+            f.hear(seconds, 0.0, mut news)
+        }
+        .SeekFailed { seek, .. } => { if w.session is .Some(s) && s.live is .Some(live) { f.motion.answered(live, seek) } }
+        .PreviewDone { seek, .. } => {
+            if w.session.take() is .Some(s) {
+                if s.live is .Some(live) && live.preview == .Some(seek) { s.live = .Some(Live { preview: .None, ..live }) }
+                w.session = .Some(move s)
+            }
+        }
+        .Ended(_) => f.ended(mut w.queue, w.prefs.at_end, mut w.ids, mut news)
+        other => { w.on(move other, mut news)? }
+    }
+}
+
+/// Events about the window. Those about a file that is not there do nothing (rule 16).
+fn Window.on(mut w: Window, move e: Event, mut news: core.news.News) fails { Why } {
+    let at_end = w.prefs.at_end
+    match move e {
+        .Volume(to) => {
+            if within(to, 0.0, w.prefs.maximum_volume) is .Some(volume) {
+                w.volume = volume
+                w.muted = false
+            }
+        }
+        .Mute(on) => { w.muted = on }
+        .Rate(to) => { w.rate = rate(to) ?? w.rate }
+        .EditFormat(format) => { w.format = format }
+        .Device(device) => { w.device = move device }
+        .Prefs(prefs) => {
+            let .Some(most) = within(prefs.maximum_volume, 1.0, 4.0) else { return }
+            w.prefs = move prefs
+            w.prefs.maximum_volume = most
+            if w.volume > most {
+                w.volume = most
+                news.tell(.VolumeLowered)
+            }
+        }
+        .AtEndChosen(at_end) => {
+            w.prefs.at_end = at_end
+            w.queue.mode = .None
+        }
+        .Next => w.queue.go_to(w.queue.next(at_end), mut news)
+        .Previous => w.queue.go_to(w.queue.previous(at_end), mut news)
+        .Jump(index) => w.queue.go_to(.Some(index.to_u64()), mut news)
+        .QueueOpen(entries) => w.queue.open_all(move entries, mut news)
+        .QueueAdd(names) => w.queue.add(names)
+        .QueueFolder(path) => w.queue.add_folder(path, mut news)?
+        .QueueMove { start, to } => w.queue.shift(start.to_u64(), to.to_u64())
+        .QueueRemove(index) => w.queue.remove(index.to_u64(), mut news)
+        .QueueClear => w.queue.clear()
+        .QueueShuffle(seed) => w.queue.shuffle(seed)
+        .QueueRepeat(mode) => { w.queue.mode = .Some(mode) }
+        .QueueRestore { names, current } => w.queue.restore(names, current)
+        .Folder { path, names } => w.queue.listed(path, names, mut news)
+        .AskExport | .AskCaptions | .Translate(_) => { fail .NoFile }
+        _ => {}
     }
 }

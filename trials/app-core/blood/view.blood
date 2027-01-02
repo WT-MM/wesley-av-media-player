@@ -1,0 +1,41 @@
+/// What is shown, made from what is there.
+namespace core
+
+pub fn Core.view(c: Core) -> View {
+    let w = c.w
+    let q = w.queue
+    let at_end = w.prefs.at_end
+    let far_in = if c.file is .Some(f) { f.here() > 3.0 } else { false }
+    View {
+        file: if c.file is .Some(f) { .Some(f.view(w, c.job)) } else { .None },
+        volume: w.volume, muted: w.muted, rate: w.rate, format: w.format,
+        queue: [e.name.clone() for e in q.entries], current: q.current.to_u32(),
+        next: q.next(at_end).is_some(), previous: far_in || q.previous(at_end).is_some(), repeat: q.repeat(at_end),
+        folder_queue: !q.is_by_hand(), listing: q.neighbours.is_some() || !q.folders.is_empty(),
+        job: if c.job is .Some(j) { .Some(j.kind.clone()) } else { .None }, asking: w.asked.is_some(),
+    }
+}
+
+fn why(answer: Result<(), Why>) -> Option<Why> { if answer is .Err(w) { .Some(w.clone()) } else { .None } }
+
+fn File.view(f: File, w: Window, job: Option<Job>) -> Shown {
+    let ready = if w.session is .Some(s) { s.live.is_some() } else { false }
+    let (width, height) = f.size()
+    let live = f.facts
+    Shown {
+        source: f.source.clone(), phase: if ready { .Ready } else if live.is_some() { .Reopening } else { .Opening },
+        engine: if live is .Some(x) { .Some(x.engine) } else { .None }, entry: f.entry,
+        playing: f.motion.play is .On, ended: f.motion.play is .Over(_), position: f.here(), duration: f.end(), width, height,
+        hdr: if live is .Some(x) { x.hdr } else { false },
+        audio: f.tracks.plays, audio_wanted: f.audio_wish(), audio_tracks: f.lists().audio.clone(),
+        text: f.text(w.prefs), text_tracks: f.text_tracks(), text_delay: f.text_delay,
+        audio_delay: f.shown_audio_delay(), can_delay_audio: if live is .Some(x) { x.delays_audio } else { false },
+        can_deinterlace: if live is .Some(x) { x.deinterlaces } else { false },
+        chapters: f.lists().chapters.clone(), chapter: if f.chapter() is .Some(i) { .Some(i.to_u32()) } else { .None },
+        repeats: f.looping.shown(), picture: f.shown_picture(),
+        edit_from: f.edit.from, edit_to: if f.edit.to is .Some(out) { .Some(out) } else { .None }, edit_speed: f.edit.speed, edit_pitch: f.edit.keep_pitch,
+        crop: f.edit.crop.clone(), copies: f.copies(w.format), obstacle: why(try f.may_export(w.format)),
+        caption_language: f.caption_language(), heard_language: find(f.kept.heard, f.tracks.plays) ?? "",
+        translate_obstacle: if (try f.may_translate(w.prefs, job, w.prefs.translate_to)) is .Err(no) { .Some(no.clone()) } else { .None },
+    }
+}

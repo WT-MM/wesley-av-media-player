@@ -1,0 +1,183 @@
+/// What plays next: names, a place among them, and the folders that are asked for.
+namespace core
+
+const MOST: u64 = 5000
+const FOLDERS: u64 = 8
+
+@derive(Copy, Eq) pub enum Hand {
+    /// It came with a file.
+    Followed
+    ByHand
+    /// From last time, and nobody has chosen from it.
+    Restored
+}
+
+pub struct Queue {
+    entries: Vec<QueueEntry>
+    current: u64
+    hand: Hand
+    /// `OpenEntry` asked for the current entry, and no `Open` has come since.
+    called: bool
+    /// Chosen in the window.
+    mode: Option<Repeat>
+    /// The file whose neighbours are asked for.
+    neighbours: Option<str>
+    /// Asked for one after the other, the first now.
+    folders: Vec<str>
+}
+
+pub fn Queue.new() -> Queue {
+    Queue { entries: [], current: 0, hand: .Followed, called: false, mode: .None, neighbours: .None, folders: [] }
+}
+
+fn entry(name: str) -> QueueEntry { QueueEntry { name: name.clone(), text: [] } }
+fn Queue.find(q: Queue, name: str) -> Option<u64> { q.entries.find_index { e => e.name == name } }
+pub fn Queue.is_by_hand(q: Queue) -> bool { !(q.hand is .Followed) }
+
+pub fn Queue.repeat(q: Queue, at_end: AtEnd) -> Repeat {
+    if q.mode is .Some(mode) { return mode }
+    if at_end is .Loop && !(q.is_by_hand() && q.entries.len() > 1) { .One } else { .Off }
+}
+pub fn Queue.repeats_entry(q: Queue, at_end: AtEnd) -> bool {
+    let mode = q.repeat(at_end)
+    mode is .One || mode is .All && q.entries.len() == 1
+}
+pub fn Queue.goes_on(q: Queue, at_end: AtEnd) -> bool { q.is_by_hand() || at_end is .Next || q.repeat(at_end) is .All }
+/// Whether only the list that is due keeps it from going on.
+pub fn Queue.waits(q: Queue, at_end: AtEnd) -> bool { q.hand is .Followed && q.neighbours.is_some() && q.goes_on(at_end) && q.next(at_end).is_none() }
+
+fn Queue.joins(q: Queue, at_end: AtEnd) -> bool { q.repeat(at_end) is .All && q.entries.len() > 1 }
+pub fn Queue.next(q: Queue, at_end: AtEnd) -> Option<u64> {
+    if q.current + 1 < q.entries.len() { .Some(q.current + 1) } else if q.joins(at_end) { .Some(0) } else { .None }
+}
+pub fn Queue.previous(q: Queue, at_end: AtEnd) -> Option<u64> {
+    if q.current > 0 { .Some(q.current - 1) } else if q.joins(at_end) { .Some(q.entries.len() - 1) } else { .None }
+}
+
+/// Moves, and asks for what is there.
+pub fn Queue.go_to(mut q: Queue, to: Option<u64>, mut news: core.news.News) {
+    let .Some(i) = to else { return }
+    if i >= q.entries.len() { return }
+    q.current = i
+    q.called = true
+    if q.hand is .Restored { q.hand = .ByHand }
+    news.open_entry(q.entries[i].name)
+}
+
+/// A file opens. Answers the subtitle files that came with its entry.
+pub fn Queue.open(mut q: Queue, source: Source, mut news: core.news.News) -> Vec<str> {
+    let called = std.mem.replace(mut q.called, false)
+    if !(q.hand is .Restored) && q.find(source.name) is .Some(i) {
+        let answers = called && i == q.current
+        q.current = i
+        return if answers { q.entries[i].text.clone() } else { [] }
+    }
+    q.entries = [entry(source.name)]
+    q.current = 0
+    q.hand = .Followed
+    q.folders = []
+    q.neighbours = .None
+    if source.folder {
+        q.neighbours = .Some(source.name.clone())
+        news.list_folder(source.name, true)
+    }
+    []
+}
+
+pub fn Queue.open_all(mut q: Queue, move entries: Vec<QueueEntry>, mut news: core.news.News) {
+    let list: Vec<QueueEntry> = []
+    let seen: Set<str> = Set.new()
+    for e in move entries {
+        if list.len() < MOST && seen.insert(e.name.clone()) { list.push(move e) }
+    }
+    if list.len() < 2 { return }
+    q.entries = move list
+    q.hand = .ByHand
+    q.folders = []
+    q.neighbours = .None
+    q.go_to(.Some(0), mut news)
+}
+
+pub fn Queue.add(mut q: Queue, names: Vec<str>) {
+    let seen: Set<str> = Set.new()
+    for e in q.entries { let _ = seen.insert(e.name.clone()) }
+    for name in names {
+        if q.entries.len() < MOST && seen.insert(name.clone()) {
+            q.entries.push(entry(name))
+            q.hand = .ByHand
+        }
+    }
+}
+
+pub fn Queue.add_folder(mut q: Queue, path: str, mut news: core.news.News) fails { Why } {
+    if q.folders.len() == FOLDERS { fail .Busy }
+    q.folders.push(path.clone())
+    if q.folders.len() == 1 { news.list_folder(path, false) }
+}
+
+/// A folder's list, if it is one that is due.
+pub fn Queue.listed(mut q: Queue, path: str, names: Vec<str>, mut news: core.news.News) {
+    if q.neighbours is .Some(due) && due == path {
+        q.neighbours = .None
+        if q.hand is .Followed && q.entries.len() == 1 && q.entries[0].name == path { q.surround(path, names) }
+    } else if q.folders.get_view(0) is .Some(due) && due == path {
+        q.folders.drop_front(1)
+        if q.folders.get_cloned(0) is .Some(next) { news.list_folder(next, false) }
+        q.add(names)
+    }
+}
+
+/// The file among its neighbours; of a folder that is too large, those around it.
+fn Queue.surround(mut q: Queue, path: str, names: Vec<str>) {
+    let .Some(at) = names.find_index { name => name == path } else { return }
+    let first: u64 = if names.len() <= MOST || at < MOST / 2 { 0 } else { std.num.min(at - MOST / 2, names.len() - MOST) }
+    q.entries = [entry(names[i]) for i in first..std.num.min(names.len(), first + MOST)]
+    q.current = at - first
+}
+
+pub fn Queue.shift(mut q: Queue, from: u64, to: u64) {
+    if from >= q.entries.len() || to >= q.entries.len() || from == to { return }
+    let moved = q.entries.remove(from) catch { _ => { return } }
+    q.entries.insert(to, move moved) catch { _ => {} }
+    if q.current == from { q.current = to } else if from < q.current && to >= q.current { q.current -= 1 } else if from > q.current && to <= q.current { q.current += 1 }
+    q.hand = .ByHand
+}
+
+pub fn Queue.remove(mut q: Queue, i: u64, mut news: core.news.News) {
+    if i >= q.entries.len() || q.entries.len() == 1 { return }
+    let _ = q.entries.remove(i) catch { _ => { return } }
+    q.hand = .ByHand
+    if i == q.current { q.go_to(.Some(std.num.min(i, q.entries.len() - 1)), mut news) } else if i < q.current { q.current -= 1 }
+}
+
+pub fn Queue.clear(mut q: Queue) {
+    if q.entries.len() < 2 { return }
+    q.entries = [q.entries[q.current].clone()]
+    q.current = 0
+    q.hand = .ByHand
+    q.folders = []
+}
+
+/// As `PlayQueue::shuffle`: the current one first, the rest by Fisher-Yates from SplitMix64.
+@overflow(wrap) pub fn Queue.shuffle(mut q: Queue, seed: u64) {
+    if q.entries.len() < 2 { return }
+    q.shift(q.current, 0)
+    q.hand = .ByHand
+    let state = seed
+    let i = q.entries.len()
+    while i > 2 {
+        state += 0x9E3779B97F4A7C15
+        let z = (state ^ (state >> 30)) * 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+        z = z ^ (z >> 31)
+        q.entries.swap(i - 1, 1 + z % (i - 1))
+        i -= 1
+    }
+}
+
+pub fn Queue.restore(mut q: Queue, names: Vec<str>, current: u32) {
+    if !q.entries.is_empty() || names.is_empty() { return }
+    q.entries = [entry(names[i]) for i in 0..std.num.min(names.len(), MOST)]
+    q.current = std.num.min(current.to_u64(), q.entries.len() - 1)
+    q.hand = .Restored
+}

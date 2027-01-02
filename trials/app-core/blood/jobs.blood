@@ -1,0 +1,185 @@
+/// Exports, captions and translations: one at a time.
+namespace core
+
+/// A track that a job makes. `offer`: it is shown when it appears, for nobody chose anything since.
+pub struct Promise { track: u64, of: Option<TrackKey>, offer: bool }
+
+pub linear struct Job {
+    number: u64
+    source: str
+    kind: JobKind
+    /// The audio track that it listens to.
+    audio: Option<u64>
+    makes: Vec<Promise>
+    /// What it made for its file while that is not open.
+    away: Vec<Added>
+    questions: Vec<Question>
+}
+
+/// What the panel is open for. The order is made when it is asked for.
+pub enum Asked {
+    Export { order: ExportOrder }
+    Captions { order: CaptionOrder, audio: Option<u64> }
+}
+
+/// The only way to get a job.
+fn start(mut job: Option<Job>, number: u64, source: str, move kind: JobKind, audio: Option<u64>, move makes: Vec<Promise>) fails { Why } {
+    match move job {
+        .None => { job = .Some(Job { number, source: source.clone(), kind, audio, makes, away: [], questions: [] }) }
+        .Some(running) => {
+            job = .Some(running)
+            fail .Busy
+        }
+    }
+}
+
+pub fn export_to(mut asked: Option<Asked>, mut job: Option<Job>, move path: str, mut ids: Numbers, mut news: core.news.News) fails { Why } {
+    let .Some(was) = asked.take() else { return }
+    match move was {
+        .Export(order) => {
+            let number = ids.next()
+            start(mut job, number, order.source.name, .Export, .None, [])?
+            news.export(number, move order, move path)
+        }
+        other => { asked = .Some(move other) }
+    }
+}
+pub fn captions_to(mut asked: Option<Asked>, mut job: Option<Job>, move path: str, mut ids: Numbers, mut news: core.news.News) fails { Why } {
+    let .Some(was) = asked.take() else { return }
+    match move was {
+        .Captions { order, audio } => {
+            let number = ids.next()
+            let track = ids.next()
+            let makes: Vec<Promise> = [Promise { track, of: .None, offer: true }]
+            let translated: Option<u64> = .None
+            if !order.translate_to.is_empty() {
+                let second = ids.next()
+                translated = .Some(second)
+                makes.push(Promise { track: second, of: .Some(made_key(track)), offer: true })
+            }
+            start(mut job, number, order.source.name, .Captions, audio, move makes)?
+            news.caption(number, track, translated, move order, move path)
+        }
+        other => { asked = .Some(move other) }
+    }
+}
+
+/// Rule 63, in its order. Answers the track that is shown.
+pub fn File.may_translate(f: File, prefs: Prefs, job: Option<Job>, to: str) -> TextTrack fails { Why } {
+    if !prefs.translates { fail .NoTranslator }
+    let .Some(key) = f.text(prefs) else { fail .NoText }
+    for t in f.text_tracks() {
+        if t.key != key { continue }
+        if t.bitmap { fail .Bitmap }
+        if key.origin is .Captions { fail .LiveCaptions }
+        if job.is_some() { fail .Busy }
+        if !to.is_empty() && t.language == to { fail .SameLanguage }
+        return t.clone()
+    }
+    fail .NoText
+}
+pub fn File.translate(mut f: File, prefs: Prefs, mut job: Option<Job>, move to: str, mut ids: Numbers, mut news: core.news.News) fails { Why } {
+    let shown = f.may_translate(prefs, job, to)?
+    for a in f.kept.added {
+        if a is .Made(made) && made.language == to && made.of is .Some(of) && of == shown.key {
+            let there = made_key(made.track)
+            f.choose(.Some(there))
+            return
+        }
+    }
+    let number = ids.next()
+    let track = ids.next()
+    start(mut job, number, f.source.name, .Translation, .None, [Promise { track, of: .Some(shown.key.clone()), offer: true }])?
+    let place = if f.pick(shown.key) is .File(t) { t.place } else { 0 }
+    news.translate(number, track, TranslateOrder { source: f.source.clone(), text: shown.key, place, language: shown.language, to })
+}
+
+/// A person chose subtitles for this file: nothing that its job makes is shown by itself any more.
+pub fn withdraw_offers(mut job: Option<Job>, source: str) {
+    match move job {
+        .Some(j) => {
+            if j.source == source { for p in mut j.makes { p.offer = false } }
+            job = .Some(j)
+        }
+        .None => { job = .None }
+    }
+}
+
+/// Another file opens, or none: a translation ends, and captions keep what they made.
+fn let_go(mut job: Option<Job>, source: str, mut kept: Kept, mut news: core.news.News) {
+    match move job {
+        .Some(j) => {
+            if j.source == source && j.kind is .Translation { news.cancel(j.number) }
+            if j.source == source {
+                for a in move std.mem.take(mut kept.added) { if a is .Made(made) && j.makes.find_index({ p => p.track == made.track }).is_some() { j.away.push(move a) } }
+            }
+            job = .Some(j)
+        }
+        .None => { job = .None }
+    }
+}
+/// The file of the job opens again.
+pub fn come_back(mut job: Option<Job>, source: str, mut kept: Kept) {
+    match move job {
+        .Some(j) => {
+            if j.source == source { kept.added.append_move(std.mem.replace(mut j.away, [])) }
+            job = .Some(j)
+        }
+        .None => { job = .None }
+    }
+}
+
+fn store(mut list: Vec<Added>, move made: Made) {
+    let key = made_key(made.track)
+    if list.find_index({ a => a.is_key(key) }) is .Some(i) { list[i] = .Made(made) } else { list.push(.Made(made)) }
+}
+
+/// A track appears or grows.
+pub fn made(mut job: Option<Job>, mut file: Option<File>, track: u64, move path: str, move language: str, complete: bool, prefs: Prefs) {
+    let .Some(j) = move job else {
+        job = .None
+        return
+    }
+    if j.makes.find_index({ p => p.track == track }) is .Some(i) {
+        let of = j.makes[i].of.clone()
+        let is_captions = of.is_none()
+        let new = Made { track, of, path, language, complete }
+        match move file {
+            .Some(f) if f.source.name == j.source => {
+                store(mut f.kept.added, move new)
+                if std.mem.replace(mut j.makes[i].offer, false) && (is_captions || f.text(prefs).is_some()) { f.choose(.Some(made_key(track))) }
+                file = .Some(f)
+            }
+            other => {
+                file = move other
+                store(mut j.away, move new)
+            }
+        }
+    }
+    job = .Some(j)
+}
+
+/// The only way for a job to end. What it did not finish goes, and what was shown of it goes back.
+pub fn Job.end(move j: Job, mut file: Option<File>, move end: JobEnd, mut news: core.news.News) {
+    let Job { source, makes, .. } = move j
+    let here = false
+    match move file {
+        .Some(f) if f.source.name == source => {
+            here = true
+            if !(end is .Done(_)) {
+                makes.reverse()
+                for p in makes { f.take_away(p) }
+            }
+            file = .Some(f)
+        }
+        other => { file = move other }
+    }
+    news.tell(.JobEnded { source, here, end })
+}
+fn File.take_away(mut f: File, p: Promise) {
+    if f.made(p.track) is .Some(made) && made.complete { return }
+    let key = made_key(p.track)
+    let was_chosen = f.tracks.pick() is .Some(pick) && pick == .Made(p.track)
+    f.drop(key)
+    if was_chosen { f.choose(p.of) }
+}

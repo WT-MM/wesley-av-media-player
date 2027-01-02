@@ -1,0 +1,281 @@
+/// The file that a window shows, from `Open` until `Close`, another `Open` or `Failed`.
+namespace core
+
+pub struct Edit { from: Place, to: Option<Place>, speed: f64, keep_pitch: bool, crop: Crop }
+fn Edit.new() -> Edit { Edit { from: START, to: .None, speed: 1.0, keep_pitch: true, crop: Crop { x: 0.0, y: 0.0, width: 1.0, height: 1.0 } } }
+
+/// Linear: it can only be given to `leave`, which sees to what a file leaves behind.
+/// What a new entry of a playlist replaces is `facts`, `motion`, `looping`, `edit`, `tracks` and `kept`.
+pub linear struct File {
+    number: u64
+    source: Source
+    text_delay: f64
+    /// As wished. An engine that cannot do it shows none.
+    audio_delay: f64
+    picture: Picture
+    /// What the engine said of it; none until it opened.
+    facts: Option<Facts>
+    entry: u32
+    motion: Motion
+    looping: Looping
+    edit: Edit
+    tracks: Choices
+    kept: Kept
+}
+
+pub fn File.new(number: u64, move source: Source, memory: Option<Memory>, resume: f64, move kept: Kept, prefs: Prefs, mut ids: Numbers) -> File {
+    let start = place(resume) ?? START
+    let motion = Motion.new(START)
+    motion.seek(if start >= 5.0 { start } else { START }, mut ids)
+    let f = File {
+        number, source, text_delay: 0.0, audio_delay: 0.0, picture: Picture { turns: 0, flip_h: false, flip_v: false, deinterlace: false },
+        facts: .None, entry: 0, motion, looping: .None, edit: Edit.new(), tracks: Choices.new([], .None), kept,
+    }
+    if memory is .Some(m) {
+        f.tracks.audio = m.audio
+        match m.text {
+            .Unset => {}
+            .Off => { f.tracks.picks.push(.Off) }
+            .File(track) => { f.tracks.picks.push(.File(track)) }
+            .Beside(path) => { f.tracks.picks.push(.Beside(path.clone())) }
+            .Captions => { f.tracks.picks.push(.Captions) }
+        }
+        f.text_delay = delay(m.text_delay, 60.0) ?? 0.0
+        f.looping = remembered(m.repeats)
+        if prefs.remember_rotation && m.turned is .Some(t) { f.picture = Picture { turns: t.turns % 4, flip_h: t.flip_h, flip_v: t.flip_v, deinterlace: false } }
+    }
+    f
+}
+
+/// To the millisecond.
+fn delay(seconds: f64, most: f64) -> Option<f64> { if within(seconds, 0.0 - most, most) is .Some(s) { .Some((s * 1000.0).round() / 1000.0 + 0.0) } else { .None } }
+
+/// The file is left, by `Open` of this name or of another, `Close` or `Failed`.
+/// Answers what the same file gets if it is opened again.
+pub fn File.leave(move f: File, for_good: bool, mut job: Option<Job>, mut news: core.news.News) -> Kept {
+    f.save_position(mut news)
+    let File { source, kept, .. } = move f
+    if for_good { let_go(mut job, source.name, mut kept, mut news) }
+    kept
+}
+
+pub fn File.end(f: File) -> Place { if f.facts is .Some(facts) { place(facts.duration) ?? START } else { START } }
+pub fn File.here(f: File) -> Place { f.motion.here() }
+pub fn File.seek(mut f: File, to: Place, mut ids: Numbers) { f.motion.seek(to.within(f.end()), mut ids) }
+
+/// Rule 56.
+pub fn File.save_position(f: File, mut news: core.news.News) {
+    if !f.source.local || f.facts.is_none() { return }
+    let here = f.here()
+    let end = f.end()
+    news.save_position(f.source.name, if here < 5.0 || end > 0.0 && here > end - 5.0 { .None } else { .Some(here) })
+}
+
+// --- Playing
+
+/// Rule 15.
+fn File.is_at_end(f: File) -> bool {
+    let m = f.motion
+    let end = f.end()
+    if m.play is .Over(_) { return true }
+    if !m.is_steady() || end == 0.0 { return false }
+    let last = if f.facts is .Some(facts) { facts.last } else { 0.0 }
+    let stop: f64 = if !(m.play is .On) && last > 0.0 && last >= end - 0.25 && last < end { last } else { end }
+    m.heard >= stop - m.left.max(0.05)
+}
+pub fn File.play(mut f: File, mut ids: Numbers) {
+    if f.is_at_end() { f.seek(f.looping.takes_back(f.here(), f.end()) ?? START, mut ids) }
+    f.motion.play = .On
+}
+
+pub fn File.step(mut f: File, direction: i32, ready: bool, mut ids: Numbers) {
+    if direction == 0 { return }
+    if f.motion.play is .On { f.motion.play = .Off } else if ready { f.motion.step(if direction > 0 { 1 } else { -1 }, mut ids) }
+}
+
+/// The end of a drag. Without one the file may have changed under it.
+pub fn File.drag_end(mut f: File, to: Option<f64>, mut ids: Numbers) {
+    if f.motion.drag.is_none() { return }
+    if to is .Some(seconds) {
+        if place(seconds) is .Some(p) { f.seek(p, mut ids) }
+    } else { f.motion.drag = .None }
+}
+
+/// The last that starts at or before here.
+pub fn File.chapter(f: File) -> Option<u64> {
+    let chapters = f.lists().chapters
+    let here: f64 = f.here()
+    let i = chapters.len()
+    while i > 0 {
+        i -= 1
+        if chapters[i] <= here + 0.05 { return .Some(i) }
+    }
+    .None
+}
+pub fn File.go_chapter(mut f: File, index: Option<u64>, mut ids: Numbers, mut news: core.news.News) {
+    let .Some(i) = index else { return }
+    let .Some(start) = f.lists().chapters.get_cloned(i) else { return }
+    let .Some(to) = place(start) else { return }
+    f.seek(to, mut ids)
+    news.tell(.Chapter(i.to_u32()))
+}
+pub fn File.next_chapter(f: File) -> Option<u64> {
+    let here: f64 = f.here()
+    f.lists().chapters.find_index { start => start > here + 0.05 }
+}
+pub fn File.previous_chapter(f: File) -> Option<u64> {
+    let .Some(i) = f.chapter() else { return .None }
+    .Some(if i > 0 && f.here() - f.lists().chapters[i] <= 2.0 { i - 1 } else { i })
+}
+
+/// Takes the loop that a command made; none: it would be too short.
+pub fn File.set_loop(mut f: File, made: Option<Looping>, mut ids: Numbers, mut news: core.news.News) {
+    let .Some(new) = made else {
+        news.tell(.Loop(.TooShort))
+        return
+    }
+    f.looping = new
+    news.tell(.Loop(match new { .None => .Cleared, .From(_) => .Started, .Between { .. } => .Set }))
+    if new is .Between { a, b, .. } && (f.here() < a || f.here() >= b) { f.seek(a, mut ids) }
+}
+
+// --- What an engine reports
+
+/// The place it says, when nothing is on the way there: a remembered loop may now be told (rule 33).
+fn File.hear(mut f: File, seconds: f64, left: f64, mut news: core.news.News) {
+    if place(seconds) is .Some(p) { f.motion.heard = p.within(f.end()) }
+    f.motion.left = place(left) ?? START
+    if f.looping is .Between { a, b, untold } && untold && f.motion.is_steady() && f.motion.heard < b {
+        f.looping = .Between { a, b, untold: false }
+        news.tell(.Loop(.Kept))
+    }
+}
+
+/// Playback goes on. True if the loop takes it back.
+pub fn File.goes_on(mut f: File, seconds: f64, left: f64, rate: f64, mut ids: Numbers, mut news: core.news.News) -> bool {
+    let .Some(now) = place(seconds) else { return false }
+    let back: Option<Place> = if f.motion.play is .On && f.motion.is_steady() { f.looping.turns(f.motion.heard, now, rate, f.end()) } else { .None }
+    f.hear(now, left, mut news)
+    let .Some(a) = back else { return false }
+    f.seek(a, mut ids)
+    true
+}
+
+/// Rule 27.
+pub fn File.ended(mut f: File, mut queue: Queue, at_end: AtEnd, mut ids: Numbers, mut news: core.news.News) {
+    if !f.motion.is_steady() || f.motion.play is .Over(_) { return }
+    if f.motion.play is .Off {
+        f.motion.play = .Over(false)
+    } else if f.looping.takes_back(f.here(), f.end()) is .Some(a) {
+        f.seek(a, mut ids)
+    } else if queue.repeats_entry(at_end) {
+        f.seek(START, mut ids)
+    } else {
+        f.motion.play = .Over(queue.waits(at_end))
+        if queue.goes_on(at_end) { queue.go_to(queue.next(at_end), mut news) }
+    }
+}
+
+/// An engine has the file: the session's first, one that takes over (rule 9), or the next entry (rule 10).
+pub fn File.opened(mut f: File, mut s: Session, entry: u32, at: f64, move facts: Facts, rate: f64, mut ids: Numbers, mut news: core.news.News) {
+    let first = s.live.is_none()
+    let asked = if first { s.told.audio } else { facts.audio_asked }
+    let plays = facts.audio
+    let was_open = f.facts.is_some()
+    s.live = .Some(Live.new())
+    f.facts = .Some(move facts)
+    let next = !first && entry > f.entry
+    f.entry = entry
+    if next { f.start_entry(place(at) ?? START) }
+    f.motion.cut(f.end())
+    f.hear_audio(asked, plays, mut news)
+    if first && f.motion.go is .Some(go) && go.wish == s.start {
+        f.motion.go = .None
+        // A place that was remembered: everything else would have been another wish.
+        if !was_open && go.to >= 5.0 {
+            if f.end() > 0.0 && go.to > f.end() - 5.0 {
+                f.seek(START, mut ids)
+                if f.source.local { news.save_position(f.source.name, .None) }
+            } else { news.tell(.Resumed(go.to)) }
+        }
+    }
+    if first || next {
+        f.hear(at, 0.0, mut news)
+    } else {
+        f.motion.taken_over()
+        let _ = f.goes_on(at, 0.0, rate, mut ids, mut news)
+    }
+}
+
+fn File.start_entry(mut f: File, at: Place) {
+    let off = f.tracks.pick() is .Some(pick) && pick is .Off
+    let play = f.motion.play
+    f.motion = Motion.new(at)
+    if !(play is .On) { f.motion.play = .Off }
+    f.looping = .None
+    f.edit = Edit.new()
+    f.tracks = Choices.new(if off { [.Off] } else { [] }, .None)
+    f.kept = Kept.new()
+}
+
+// --- Picture and Quick Edit
+
+pub fn File.turn(mut f: File, quarters: i32) { f.picture.turns = ((f.picture.turns.to_i64() + quarters.to_i64()) % 4 + 4).to_u32() % 4 }
+
+/// As the engine does it.
+pub fn File.shown_picture(f: File) -> Picture {
+    let can = if f.facts is .Some(facts) { facts.deinterlaces } else { false }
+    Picture { deinterlace: f.picture.deinterlace && can, ..f.picture }
+}
+pub fn File.shown_audio_delay(f: File) -> f64 {
+    let can = if f.facts is .Some(facts) { facts.delays_audio } else { false }
+    if can { f.audio_delay } else { 0.0 }
+}
+
+pub fn File.edit_from(mut f: File, to: Place) {
+    f.edit.from = to.within(f.end())
+    if f.edit.to is .Some(out) && f.edit.from >= out { f.edit.to = .None }
+}
+pub fn File.edit_to(mut f: File, to: Place) {
+    let out = to.within(f.end())
+    f.edit.to = .Some(out)
+    if out <= f.edit.from { f.edit.from = START }
+}
+pub fn File.edit_crop(mut f: File, c: Crop) {
+    let .Some(width) = within(c.width, 0.02, 1.0) else { return }
+    let .Some(height) = within(c.height, 0.02, 1.0) else { return }
+    let .Some(x) = within(c.x, 0.0, 1.0 - width) else { return }
+    let .Some(y) = within(c.y, 0.0, 1.0 - height) else { return }
+    f.edit.crop = Crop { x, y, width, height }
+}
+
+pub fn File.size(f: File) -> (f64, f64) {
+    let .Some(facts) = f.facts else { return (0.0, 0.0) }
+    let width: f64 = place(facts.width) ?? START
+    let height: f64 = place(facts.height) ?? START
+    if f.picture.turns % 2 == 0 { (width, height) } else { (height, width) }
+}
+
+/// Rule 59: whether the streams are copied as they are.
+pub fn File.copies(f: File, format: Format) -> bool {
+    let c = f.edit.crop
+    let p = f.picture
+    format is .MkvCopy && f.edit.speed == 1.0 && c == Edit.new().crop && p.turns == 0 && !p.flip_h && !p.flip_v
+}
+fn even(side: f64) -> u32 { (side / 2.0).min(1.0e9).to_u32() * 2 }
+pub fn File.may_export(f: File, format: Format) fails { Why } {
+    let out = f.edit.to ?? f.end()
+    if out > 0.0 || f.edit.to.is_some() {
+        if out - f.edit.from <= 0.001 { fail .EmptySelection }
+    }
+    if !(format is .Mp4H264) && !(format is .MkvCopy && !f.copies(format)) { return }
+    let .Some(facts) = f.facts else { return }
+    let sides = f.size()
+    if facts.stored_width > 0 && facts.stored_height > 0 {
+        sides = (facts.stored_width.to_f64(), facts.stored_height.to_f64())
+        if (facts.turns % 2 + f.picture.turns) % 2 == 1 { sides = (sides.1, sides.0) }
+    }
+    let width = even(sides.0 * f.edit.crop.width)
+    let height = even(sides.1 * f.edit.crop.height)
+    if width > 4096 || height > 4096 { fail .TooLarge { width, height, limit: 4096 } }
+}

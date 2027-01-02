@@ -1,0 +1,26 @@
+/// What is said to the rest of the app. It is sealed and has no word for the
+/// engine, so whoever holds a `News` cannot talk to one: `settle` alone does.
+namespace core.news
+
+pub struct News { priv said: Vec<core.Effect> }
+
+pub fn News.new() -> News { News { said: [] } }
+pub fn News.into(move n: News, mut out: Vec<core.Effect>) { out.append_move(move n.said) }
+
+pub fn News.tell(mut n: News, move message: core.Message) { n.said.push(.Tell(move message)) }
+pub fn News.save_memory(mut n: News, source: str, move memory: core.Memory) { n.said.push(.SaveMemory { source: source.clone(), memory }) }
+pub fn News.save_position(mut n: News, source: str, seconds: Option<f64>) { n.said.push(.SavePosition { source: source.clone(), seconds }) }
+pub fn News.open_entry(mut n: News, name: str) { n.said.push(.OpenEntry(name.clone())) }
+pub fn News.read(mut n: News, source: str, move also: str) {
+    n.said.push(.ReadTracks(source.clone()))
+    n.said.push(.ReadBeside { source: source.clone(), also })
+}
+pub fn News.list_folder(mut n: News, path: str, neighbours: bool) { n.said.push(.ListFolder { path: path.clone(), neighbours }) }
+pub fn News.ask_where(mut n: News, captions: bool) { n.said.push(.AskWhere(captions)) }
+pub fn News.ask(mut n: News, job: u64, move question: core.Question) { n.said.push(.Ask { job, question }) }
+pub fn News.cancel(mut n: News, job: u64) { n.said.push(.CancelJob(job)) }
+pub fn News.export(mut n: News, job: u64, move order: core.ExportOrder, move path: str) { n.said.push(.StartExport { job, order, path }) }
+pub fn News.caption(mut n: News, job: u64, track: u64, translated: Option<u64>, move order: core.CaptionOrder, move path: str) {
+    n.said.push(.StartCaptions { job, track, translated, order, path })
+}
+pub fn News.translate(mut n: News, job: u64, track: u64, move order: core.TranslateOrder) { n.said.push(.StartTranslation { job, track, order }) }

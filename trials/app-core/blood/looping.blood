@@ -1,0 +1,66 @@
+/// A-B loops.
+namespace core
+
+@derive(Copy, Eq) pub enum Looping {
+    None
+    From { a: Place }
+    /// `untold`: it was remembered, and nobody has been told of it yet.
+    Between { a: Place, b: Place, untold: bool }
+}
+
+/// A loop that is at least 0.1 s long; the last digits of a difference may be off.
+pub fn between(a: Place, b: Place) -> Option<Looping> { if b - a < 0.1 - 1.0e-9 { .None } else { .Some(.Between { a, b, untold: false }) } }
+fn either_way(a: Place, b: Place) -> Option<Looping> { if b < a { between(b, a) } else { between(a, b) } }
+
+/// What the loop key, or one end that is moved, makes of it. None: too short.
+pub fn Looping.key(l: Looping, here: Place) -> Option<Looping> {
+    match l {
+        .None => .Some(.From(here))
+        .From(a) => either_way(a, here)
+        .Between { .. } => .Some(.None)
+    }
+}
+pub fn Looping.starting(l: Looping, at: Place) -> Option<Looping> {
+    match l {
+        .Between { b, .. } if b > at => between(at, b)
+        _ => .Some(.From(at))
+    }
+}
+pub fn Looping.ending(l: Looping, at: Place) -> Option<Looping> {
+    match l {
+        .From(a) => either_way(a, at)
+        .Between { a, .. } if a < at => between(a, at)
+        _ => between(START, at)
+    }
+}
+
+/// A loop to the end of the file waits for `Ended`.
+fn is_end(b: Place, end: Place) -> bool { end > 0.0 && b >= end - 0.05 }
+
+/// Where the end of the file, or Play at the end, goes back to.
+pub fn Looping.takes_back(l: Looping, here: Place, end: Place) -> Option<Place> {
+    match l {
+        .Between { a, b, .. } if here >= a && (here < b || is_end(b, end)) => .Some(a)
+        _ => .None
+    }
+}
+
+/// Where playback goes back to that ran from `heard` to `now`.
+pub fn Looping.turns(l: Looping, heard: Place, now: Place, rate: f64, end: Place) -> Option<Place> {
+    match l {
+        .Between { a, b, .. } if heard >= a && heard < b && now >= b && now - heard <= rate.max(1.0) && !is_end(b, end) => .Some(a)
+        _ => .None
+    }
+}
+
+pub fn Looping.shown(l: Looping) -> Loop {
+    match l {
+        .None => .None
+        .From(a) => .From(a)
+        .Between { a, b, .. } => .Between { a, b }
+    }
+}
+pub fn Looping.span(l: Looping) -> Option<Span> { if l is .Between { a, b, .. } { .Some(Span { a, b }) } else { .None } }
+pub fn remembered(span: Option<Span>) -> Looping {
+    if span is .Some(s) && place(s.a) is .Some(a) && place(s.b) is .Some(b) && between(a, b).is_some() { .Between { a, b, untold: true } } else { .None }
+}

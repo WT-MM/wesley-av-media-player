@@ -1,0 +1,121 @@
+/// Where playback is, where it is going, and whether it wants to run.
+namespace core
+
+/// A time that playback can go to.
+pub type Place = f64 where self >= 0.0 && self <= 1.7976931348623157e308
+
+/// The only way in for a time from outside. None if it is no number.
+pub fn place(seconds: f64) -> Option<Place> { if seconds.is_finite() { Place.check(if seconds > 0.0 { seconds } else { 0.0 }) } else { .None } }
+
+pub const START: Place = Place(0.0)
+
+/// Brought into a file that ends there; 0 means that nobody knows the end.
+pub fn Place.within(p: Place, end: Place) -> Place { if end > 0.0 && p > end { end } else { p } }
+
+/// Any other number from outside, brought into its bounds.
+pub fn within(x: f64, low: f64, high: f64) -> Option<f64> {
+    if !x.is_finite() { return .None }
+    .Some(if x < low { low } else if x > high { high } else { x })
+}
+
+/// Sessions, seeks, jobs, tracks and wishes are counted together: no number comes twice.
+pub struct Numbers { last: u64 }
+pub fn Numbers.next(mut n: Numbers) -> u64 {
+    n.last += 1
+    n.last
+}
+
+@derive(Copy, Eq) pub enum Play {
+    On
+    Off
+    /// It ran to the end. `for_list`: only a folder's list that is due kept the queue from going on.
+    Over { for_list: bool }
+}
+
+/// The newest move, until it is answered. `to` is the place shown meanwhile: the
+/// target of a seek, or where a step begins.
+@derive(Copy, Eq) pub struct Go { to: Place, step: Option<i32>, wish: u64 }
+
+/// Where the pointer is.
+@derive(Copy, Eq) pub struct Drag { to: Place, wish: u64 }
+
+@derive(Copy, Eq) pub struct Motion {
+    play: Play
+    go: Option<Go>
+    drag: Option<Drag>
+    /// What the engine said last, and for how long that picture goes on.
+    heard: Place
+    left: f64
+}
+
+pub fn Motion.new(at: Place) -> Motion { Motion { play: .On, go: .None, drag: .None, heard: at, left: 0.0 } }
+
+/// Where playback is once no finger is on it.
+fn Motion.rest(m: Motion) -> Place { if m.go is .Some(go) { go.to } else { m.heard } }
+pub fn Motion.here(m: Motion) -> Place { if m.drag is .Some(drag) { drag.to } else { m.rest() } }
+
+/// Nothing is under way: what the engine says is where playback is.
+pub fn Motion.is_steady(m: Motion) -> bool { m.go.is_none() && m.drag.is_none() }
+
+fn Motion.set_off(mut m: Motion, to: Place, step: Option<i32>, mut ids: Numbers) {
+    m.go = .Some(Go { to, step, wish: ids.next() })
+    m.drag = .None
+    if m.play is .Over(_) { m.play = .Off }
+}
+pub fn Motion.seek(mut m: Motion, to: Place, mut ids: Numbers) { m.set_off(to, .None, mut ids) }
+pub fn Motion.step(mut m: Motion, direction: i32, mut ids: Numbers) {
+    let from = m.rest()
+    m.set_off(from, .Some(direction), mut ids)
+}
+
+pub fn Motion.pause(mut m: Motion) { m.play = if m.play is .Over(_) { .Over(false) } else { .Off } }
+
+pub fn Motion.drag_to(mut m: Motion, to: Place, mut ids: Numbers) {
+    if m.drag is .Some(drag) && drag.to == to { return }
+    m.drag = .Some(Drag { to, wish: ids.next() })
+    if m.play is .Over(_) { m.play = .Over(false) }
+}
+
+/// What an engine was given. Another one has been given nothing, and gets it all.
+@derive(Copy, Eq) pub struct Live {
+    /// The wish of the last move, and its number on the way to the engine.
+    go: u64
+    seek: u64
+    /// The wish of the last drag it was asked to draw, and the preview it owes.
+    drag: u64
+    preview: Option<u64>
+}
+pub fn Live.new() -> Live { Live { go: 0, seek: 0, drag: 0, preview: .None } }
+
+/// The move that this engine has not been given.
+pub fn Live.move_due(mut l: Live, m: Motion, session: u64, mut ids: Numbers) -> Option<Effect> {
+    let .Some(go) = m.go else { return .None }
+    if go.wish == l.go { return .None }
+    l.go = go.wish
+    l.seek = ids.next()
+    .Some(if go.step is .Some(direction) { .Step { session, seek: l.seek, direction } } else { .Seek { session, seek: l.seek, to: go.to } })
+}
+
+/// The picture for a drag: one at a time, the newest.
+pub fn Live.preview_due(mut l: Live, m: Motion, session: u64, mut ids: Numbers) -> Option<Effect> {
+    let .Some(drag) = m.drag else { return .None }
+    if l.preview.is_some() || drag.wish == l.drag { return .None }
+    let seek = ids.next()
+    l.drag = drag.wish
+    l.preview = .Some(seek)
+    .Some(.Preview { session, seek, to: drag.to })
+}
+
+/// The answer to a seek or step. Only the newest ends the wait.
+pub fn Motion.answered(mut m: Motion, by: Live, seek: u64) {
+    if m.go is .Some(go) && go.wish == by.go && seek == by.seek { m.go = .None }
+}
+
+/// The end of the file is known, or another one than before.
+pub fn Motion.cut(mut m: Motion, end: Place) {
+    if m.go is .Some(go) { m.go = .Some(Go { to: go.to.within(end), ..go }) }
+    if m.drag is .Some(drag) { m.drag = .Some(Drag { to: drag.to.within(end), ..drag }) }
+}
+
+/// Another engine took over. It was given nothing, and a step would begin in another place.
+pub fn Motion.taken_over(mut m: Motion) { if m.go is .Some(go) { m.go = .Some(Go { step: .None, ..go }) } }
