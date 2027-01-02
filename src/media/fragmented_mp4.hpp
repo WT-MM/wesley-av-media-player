@@ -31,6 +31,7 @@ enum class Status : std::uint8_t {
   NoDecodeTime,        // a fragment without tfdt
   NoDataOffset,        // a run or a track fragment that leaves it to guess
   DecodeOrder,         // decode times that do not increase
+  TimesStartOver,      // FLV: they go back, as where a recorder began again
   EmptySample,         // no bytes or no duration
   OutsideMedia,        // a sample not in the mdat that follows its moof
 };
