@@ -1795,12 +1795,19 @@ elif case == 'righttrack':
     packets = [late.read_bytes()[at:at + 188] for at in range(0, late.stat().st_size, 188)]
     del packets[next(at for at, packet in enumerate(packets) if packet[1] & 31 == 0x10 and packet[2] == 0)]
     late.write_bytes(b''.join(packets))
+    numbered = [c.replace('title=First', 'title=First:program_num=5').replace('title=Second', 'title=Second:program_num=2') for c in channels]
+    gone = make('not-recorded.ts', (0, 1, 4, 2, 3), *numbered)
+    packets = [gone.read_bytes()[at:at + 188] for at in range(0, gone.stat().st_size, 188)]
+    gone.write_bytes(b''.join(p for p in packets if (p[1] & 31) << 8 | p[2] not in (0x1000, 0x100, 0x101)))
     clips = [  # The tones of the tracks the native list has.
         (make('dts-first.m2ts', (0, 1, 2), *dts, '-c:a:1', 'ac3', '-f', 'mpegts', '-mpegts_m2ts_mode', '1'), [880]),
         # AVFoundation leaves the DTS track out.
         (make('dts-first.mp4', (0, 1, 2, 3), *dts, '-disposition:a:1', 'default'), [880, 1320]),
         (off, [880, 1320]),
         (make('radio-first.ts', (1, 0, 2), '-program', 'title=Radio:st=0', '-program', 'title=TV:st=1:st=2'), [880]),
+        # The list need not be in the order of the numbers, by which mpv counts,
+        # and can have channels that were not recorded, which mpv counts too.
+        (make('higher-first.ts', (0, 1, 4, 2, 3), *numbered), [440]), (gone, [880, 1320]),
         # The native engine does not know the first channel's sound.
         (make('second-channel.ts', (0, 1, 4, 2, 3), *dts, *channels), [880, 1320]), (late, [440]),
         (make('sound-first.mkv', (1, 0, 2)), [440, 880]),
@@ -1826,7 +1833,7 @@ elif case == 'righttrack':
                                   ms=240000, home=home, WAM_FFMPEG=a.ffmpeg, WAM_WHISPER_CLI=out / 'whisper-cli', WAM_WHISPER_MODEL=out / 'model.bin',
                                   WAM_TEST_SCREENSHOT_DIR=out / 'shots', WAM_TEST_CAPTION_METRICS=1, WAM_TEST_CAPTION_ENGINE='whisper')
         listed, after = of(reports, 'test_audio')
-        shown = 'blue' if clip.name == 'second-channel.ts' else 'red'
+        shown = 'blue' if clip.name in ('second-channel.ts', 'not-recorded.ts') else 'red'
         seen = {use: picture(file) for use, file in (('export', out / 'native.mp4'), ('export on mpv', out / 'mpv.mp4'),
                                                      *zip(('screen', 'screen on mpv'), sorted((out / 'shots').glob('*.png'), key=lambda f: f.stat().st_mtime_ns)))}
         print(f'{clip.name}: shows {shown}; {seen}', flush=True)
