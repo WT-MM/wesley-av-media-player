@@ -29,6 +29,7 @@ struct Api {
   decltype(&::avcodec_open2) avcodec_open2{};
   decltype(&::av_frame_unref) av_frame_unref{};
   decltype(&::avcodec_receive_frame) avcodec_receive_frame{};
+  decltype(&::avcodec_flush_buffers) avcodec_flush_buffers{};
   decltype(&::av_buffer_get_ref_count) av_buffer_get_ref_count{};
   decltype(&::av_buffer_ref) av_buffer_ref{};
   decltype(&::avcodec_send_packet) avcodec_send_packet{};

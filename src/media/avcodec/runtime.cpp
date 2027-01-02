@@ -95,6 +95,8 @@ const char* load() {
   if (!table.av_frame_unref) return "DecoderUnavailable: missing av_frame_unref";
   table.avcodec_receive_frame = reinterpret_cast<decltype(table.avcodec_receive_frame)>(dlsym(codecHandle, "avcodec_receive_frame"));
   if (!table.avcodec_receive_frame) return "DecoderUnavailable: missing avcodec_receive_frame";
+  table.avcodec_flush_buffers = reinterpret_cast<decltype(table.avcodec_flush_buffers)>(dlsym(codecHandle, "avcodec_flush_buffers"));
+  if (!table.avcodec_flush_buffers) return "DecoderUnavailable: missing avcodec_flush_buffers";
   table.av_buffer_get_ref_count = reinterpret_cast<decltype(table.av_buffer_get_ref_count)>(dlsym(utilHandle, "av_buffer_get_ref_count"));
   if (!table.av_buffer_get_ref_count) return "DecoderUnavailable: missing av_buffer_get_ref_count";
   table.av_buffer_ref = reinterpret_cast<decltype(table.av_buffer_ref)>(dlsym(utilHandle, "av_buffer_ref"));

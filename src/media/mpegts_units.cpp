@@ -25,7 +25,6 @@ struct NalKind {
   };
   Role role{Role::Other};
   bool intra{false};
-  std::uint8_t parameterSet{0};  // one bit for each kind
   std::uint8_t headerBytes{1};   // up to and with the first slice flag
 
   [[nodiscard]] static NalKind of(std::uint8_t first, bool hevc) noexcept {
@@ -34,7 +33,6 @@ struct NalKind {
     if (hevc) {
       kind.headerBytes = type < 32 ? 3 : 2;
       kind.intra = type >= 16 && type <= 23;
-      if (type >= 32 && type <= 34) kind.parameterSet = static_cast<std::uint8_t>(1U << (type - 32U));
       if (type < 32) {
         kind.role = Role::Slice;
       } else if (type == 35) {
@@ -46,7 +44,6 @@ struct NalKind {
     }
     kind.headerBytes = type >= 1 && type <= 5 ? 2 : 1;
     kind.intra = type == 5;
-    if (type == 7 || type == 8) kind.parameterSet = static_cast<std::uint8_t>(1U << (type - 7U));
     if (type >= 1 && type <= 5) {
       kind.role = Role::Slice;
     } else if (type == 9) {
@@ -95,6 +92,7 @@ void UnitReader::start(std::uint64_t offset, std::optional<std::uint32_t> skip,
   dts_.seedNear(expected);
   given_ = 0;
   unitDts_ = 0;
+  losses_.clear();
   skip_ = skip;
   forgetRun();
   begin_ = 0;
@@ -153,6 +151,7 @@ WalkStatus UnitReader::feed() {
     if (counter_ && !header.discontinuity &&
         header.continuityCounter != ((*counter_ + (header.hasPayload ? 1U : 0U)) & 0xFU)) {
       ++gaps_;
+      losses_.push_back(begin_ + held_);
     }
     counter_ = header.continuityCounter;
     clockRestarts_ |= header.discontinuity;
@@ -270,7 +269,6 @@ void UnitReader::begin(bool certain) {
   open_ = true;
   doubtful_ = !certain;
   picture_ = intra_ = randomAccess_ = false;
-  parameterSets_ = 0;
   unitPts_.reset();
   nals_.clear();
   const auto after = std::ranges::upper_bound(pes_, begin_, {}, &Pes::begin);
@@ -364,7 +362,6 @@ std::optional<std::size_t> UnitReader::findNextPicture() {
     if (!open_ || nal == held_) continue;
     nals_.push_back({static_cast<std::uint32_t>(nal), 0});
     intra_ |= kind.intra;
-    parameterSets_ |= kind.parameterSet;
   }
   // Without a unit, only what may belong to the next start code is of use.
   if (!open_ && held_ > kStartCode) drop(held_ - kStartCode);
@@ -381,27 +378,33 @@ void UnitReader::endNal(std::size_t end) noexcept {
   if (nal.size == 0) nals_.pop_back();
 }
 
+bool UnitReader::recovers() const noexcept {
+  constexpr unsigned kSei{6};
+  return codec_ == MediaCodec::H264 && std::ranges::any_of(nals_, [this](const NalRange& nal) {
+           return (std::to_integer<unsigned>(buffer_[nal.offset]) & 0x1FU) == kSei &&
+                  marksRecoveryPoint(held().subspan(nal.offset, nal.size));
+         });
+}
+
 // Hands out the first `end` bytes. False if they are not a unit to hand out.
 bool UnitReader::give(std::size_t end, Unit& unit) {
   given_ = end;
   endNal(end);
   open_ = false;
-  if (doubtful_) return false;
+  if (doubtful_ || (cutsPictures() && nals_.empty())) return false;
   const auto bytes = held().first(end);
-  unit = {unitPts_, unitDts_, pesOffset_, pesSkip_, randomAccess_, false, bytes, {}};
+  unit = {unitPts_, unitDts_, pesOffset_, pesSkip_, randomAccess_, false, false, false, bytes, {}};
+  for (const std::uint64_t at : losses_) {
+    unit.afterLoss |= at <= begin_;
+    unit.holed |= at > begin_ && at <= begin_ + end;
+  }
+  // One inside it, or right at its end, matters to the next one as well.
+  std::erase_if(losses_, [this](std::uint64_t at) { return at <= begin_; });
   if (cutsPictures()) {
-    const unsigned needed = codec_ == MediaCodec::Hevc ? 0b111U : 0b11U;
-    // The I picture of an open GOP. Only worth a look where a stream can begin.
-    if (codec_ == MediaCodec::H264 && !intra_ && parameterSets_ == needed) {
-      intra_ = std::ranges::any_of(nals_, [&](const NalRange& nal) {
-        return (bytes[nal.offset] & std::byte{0x1F}) == std::byte{6} &&
-               marksRecoveryPoint(bytes.subspan(nal.offset, nal.size));
-      });
-    }
-    unit.keyFrame |= intra_;
-    unit.cold = intra_ && parameterSets_ == needed;
+    unit.cold = intra_ || recovers();
+    unit.keyFrame |= unit.cold;
     unit.nals = nals_;
-    return !nals_.empty();
+    return true;
   }
   // The file ends in the middle of it. If another PES has begun since, this one
   // only has a hole.

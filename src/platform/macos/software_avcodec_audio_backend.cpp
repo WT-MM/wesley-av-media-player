@@ -53,10 +53,12 @@ struct SoftwareAvcodecAudioBackend::Impl {
   std::atomic<bool> filled{false},layoutKnown{false};
   std::atomic<const char*> error{nullptr};
   std::size_t slabFrames{},offset{};
-  std::int64_t nextFrame{};
+  // In frames since the last reset: what the packets so far should give, what
+  // was given, and where the decoded slab belongs.
+  std::int64_t nextFrame{},given{},slabStart{};
   bool eos{},configured{};
   std::uint64_t generation{1};
-  static FrameResult receive(void* opaque,const AVFrame& frame,const PacketTiming&) noexcept {
+  static FrameResult receive(void* opaque,const AVFrame& frame,const PacketTiming& timing) noexcept {
     auto& s=*static_cast<Impl*>(opaque);
     if(s.filled.load(std::memory_order_acquire))return FrameResult::Backpressure;
     if(frame.sample_rate!=int(s.configuration.outputSampleRate) ||
@@ -90,6 +92,7 @@ struct SoftwareAvcodecAudioBackend::Impl {
       const auto* source=frame.extended_data[planar?c:0]+((s.offset+f)*(planar?1:channels)+(planar?0:c))*bytes;
       slab[f*channels+c]=sample(source,packed);
     }
+    s.slabStart=timing.pts.valid()?timing.pts.value*std::int64_t(s.configuration.outputSampleRate)/timing.pts.timescale+std::int64_t(s.offset):0;
     s.slabFrames=count;s.offset+=count;
     const bool complete=s.offset==static_cast<std::size_t>(frame.nb_samples);
     if(complete)s.offset=0;
@@ -101,6 +104,7 @@ struct SoftwareAvcodecAudioBackend::Impl {
         WakeHandler{wake.signal, wake.context});
     Configuration config;config.codec=codec;config.generation=generation;config.epoch=generation;
     config.extradata=extra;config.rate=configuration.outputSampleRate;config.channels=configuration.outputChannels;
+    config.skipsInvalid=true;
     configured=worker->configure(config);
     return configured;
   }
@@ -126,18 +130,32 @@ bool SoftwareAvcodecAudioBackend::configure(const NativeAudioBackendConfiguratio
     if(error)*error="AvcodecAudioResamplingUnsupported";return false;
   }
   s.configuration=config;s.extra.assign(config.codecConfiguration.begin(),config.codecConfiguration.end());s.configuration.codecConfiguration=s.extra;
-  s.nextFrame=0;s.eos=false;s.offset=0;s.error.store(nullptr);s.layoutKnown.store(false);
+  s.nextFrame=s.given=0;s.eos=false;s.offset=0;s.error.store(nullptr);s.layoutKnown.store(false);
   if(!s.start()) {if(error)*error=s.worker->failure()?s.worker->failure():"AvcodecAudioConfigureFailed";return false;}
   return true;
 }
 NativeAudioBackendResult SoftwareAvcodecAudioBackend::convert(NativeAudioBackendInput input,std::span<float> output) {
   auto& s=*impl_;NativeAudioBackendResult result;
   if(!s.configured || s.error.load() || s.worker->failure()) {result.failed=true;return result;}
-  if(s.filled.load(std::memory_order_acquire)) {
+  // What a broken packet, or one that needs a broken one, should have given.
+  const auto silence=[&](std::int64_t until) {
+    result.producedFrames=static_cast<std::size_t>(std::min<std::int64_t>(until-s.given,output.size()/s.configuration.outputChannels));
+    std::fill_n(output.data(),result.producedFrames*s.configuration.outputChannels,0.0f);
+    s.given+=static_cast<std::int64_t>(result.producedFrames);result.lost=true;
+  };
+  if(s.filled.load(std::memory_order_acquire) && s.slabStart>s.given) {
+    silence(s.slabStart);
+  } else if(s.filled.load(std::memory_order_acquire)) {
     const auto samples=s.slabFrames*s.configuration.outputChannels;
     if(output.size()<samples) {result.failed=true;return result;}
+    s.given+=static_cast<std::int64_t>(s.slabFrames);
     std::copy_n(s.conversionSamples().data(),samples,output.data());result.producedFrames=s.slabFrames;
     s.filled.store(false,std::memory_order_release);s.worker->retryOutput();
+  } else if(s.worker->invalidPackets()!=0) {
+    // Nothing may ever come of what is older than all that the worker can hold:
+    // its queue, the packet in the decoder and the one that it gives out.
+    const auto held=std::int64_t(DecodeWorker::kPacketSlots+2)*s.configuration.input.framesPerPacket;
+    if(s.nextFrame-s.given>held) silence(s.nextFrame-held);
   }
   for(const auto& packet:input.packets) {
     if(packet.startOffset<0 || std::uint64_t(packet.startOffset)>input.bytes.size() ||
@@ -158,13 +176,15 @@ NativeAudioBackendResult SoftwareAvcodecAudioBackend::convert(NativeAudioBackend
     if(s.worker->endOfStream(s.generation)!=WorkerResult::Accepted){result.failed=true;return result;}
     s.eos=true;
   }
-  result.drained=s.eos && s.worker->drained() && !s.filled.load(std::memory_order_acquire);
+  const bool spent=s.eos && s.worker->drained() && !s.filled.load(std::memory_order_acquire);
+  if(spent && result.producedFrames==0 && s.worker->invalidPackets()!=0 && s.given<s.nextFrame) silence(s.nextFrame);
+  result.drained=spent && result.producedFrames==0;
   result.needsInput=!s.eos && result.consumedPackets==input.packets.size() && s.worker->hasCapacity();
   return result;
 }
 bool SoftwareAvcodecAudioBackend::reset(std::string* error) {
   auto& s=*impl_;if(s.worker)s.worker->close();s.worker.reset();
-  s.filled.store(false);s.offset=0;s.nextFrame=0;s.eos=false;s.error.store(nullptr);++s.generation;
+  s.filled.store(false);s.offset=0;s.nextFrame=s.given=0;s.eos=false;s.error.store(nullptr);++s.generation;
   try {return s.start();}catch(...){if(error)*error="AvcodecAudioResetFailed";return false;}
 }
 void SoftwareAvcodecAudioBackend::close() noexcept {

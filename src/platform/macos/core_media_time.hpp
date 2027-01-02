@@ -82,6 +82,18 @@ struct FrameTiming {
 #endif
 };
 
+// When a picture is shown, in seconds: for media/damage.hpp, which adds up what
+// a viewer misses.
+struct ShownSpan {
+  double begin{0};
+  double end{0};
+
+  [[nodiscard]] static ShownSpan of(const FrameTiming& timing) noexcept {
+    const double begin = CMTimeGetSeconds(timing.presentationTime);
+    return {begin, begin + (CMTIME_IS_NUMERIC(timing.duration) ? CMTimeGetSeconds(timing.duration) : 0.0)};
+  }
+};
+
 // Whether an output event refers to exactly the frame that was submitted.
 [[nodiscard]] inline bool sameFrameTiming(const FrameTiming& lhs,
                                           const FrameTiming& rhs) noexcept {

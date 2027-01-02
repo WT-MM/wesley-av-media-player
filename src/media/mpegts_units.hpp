@@ -67,9 +67,15 @@ struct Unit {
   std::uint64_t pesOffset{0};
   std::uint32_t pesSkip{0};
   bool keyFrame{false};
-  // Decodable without anything before it: the picture is intra coded and its
-  // parameter sets are in the unit.
+  // A decoder that has the parameter sets of the stream can start here: an IDR,
+  // CRA or BLA picture or a recovery point. Pictures that come after it but are
+  // shown before it may still need what was before. MPEG-2, which has no record
+  // of its parameters, also needs a sequence header in the unit.
   bool cold{false};
+  // Packets were lost inside it or right behind it; or since the unit before it
+  // began.
+  bool holed{false};
+  bool afterLoss{false};
   // As in the stream. Like `nals`, good until the reader is used again.
   std::span<const std::byte> bytes;
   // H.264 and HEVC only: where the NAL units are in `bytes`.
@@ -140,6 +146,7 @@ class UnitReader {
   [[nodiscard]] std::optional<std::size_t> findEnd();
   [[nodiscard]] std::optional<std::size_t> findNextPicture();
   void endNal(std::size_t end) noexcept;
+  [[nodiscard]] bool recovers() const noexcept;
   [[nodiscard]] bool give(std::size_t end, Unit& unit);
 
   ReadWindow window_;
@@ -154,6 +161,8 @@ class UnitReader {
   std::optional<std::uint8_t> counter_;
   ByteRange payload_;  // the last one, to tell a packet sent twice from a gap
   std::uint32_t gaps_{0};
+  // Where in the stream something is missing, from the unit before on.
+  std::vector<std::uint64_t> losses_;
 
   // --- PES packets
   Carrying carrying_{Carrying::Nothing};
@@ -188,7 +197,6 @@ class UnitReader {
   bool untouched_{true};  // no start code was seen and nothing was dropped
   bool picture_{true};    // a slice was seen since the last unit began
   bool intra_{false};
-  std::uint8_t parameterSets_{0};
   std::optional<std::int64_t> unitPts_;
   std::int64_t unitDts_{0};
   bool randomAccess_{false};

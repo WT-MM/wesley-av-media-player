@@ -83,6 +83,7 @@ bool layOutMpegTsAudioFrames(
         assignError(error,
                     "mpeg-ts LOAS/LATM StreamMuxConfig changes mid-stream");
         layout.reset();
+        layout.formatChanged = true;
         return false;
       }
       frameBytes = frame.frameBytes;
@@ -172,6 +173,7 @@ bool layOutMpegTsAudioFrames(
         decoded != framesPerPacket) {
       assignError(error,
                   "mpeg-ts audio access unit changes its format mid-stream");
+      layout.formatChanged = true;
       return false;
     }
     if (layout.count >= kMaximumMpegTsAudioFrames) {
@@ -198,7 +200,6 @@ bool layOutMpegTsAudioFrames(
     // See the header: a trailing remainder is refused rather than dropped.
     assignError(error,
                 "mpeg-ts audio PES does not divide into whole access units");
-    layout.reset();
     return false;
   }
   return true;

@@ -98,7 +98,7 @@ public:
                                 p.byteSize),
             block_);
       if (refusal_) {
-        r.failed = true;
+        r.failed = r.damaged = true;
         return r;
       }
       cursor_ = 0;
@@ -152,10 +152,11 @@ class WamWmaBackend final : public NativeAudioConverterBackend {
     assignError(error, reason);
     return false;
   }
-  NativeAudioBackendResult fail(const char *reason) {
+  NativeAudioBackendResult fail(const char *reason, bool damaged = false) {
     refusal_ = reason;
     NativeAudioBackendResult r;
     r.failed = true;
+    r.damaged = damaged;
     return r;
   }
   // Interleaves n library frames into block_.
@@ -225,7 +226,7 @@ public:
             decoder_,
             reinterpret_cast<const std::uint8_t *>(input.bytes.data()) + p.startOffset,
             static_cast<int>(p.byteSize), planes.data(), static_cast<int>(capacity_));
-        if (n < 0) return fail("WmaPayloadCorrupt");
+        if (n < 0) return fail("WmaPayloadCorrupt", true);
         stated_ += p.variableFrames;
         decoded_ += static_cast<std::uint64_t>(n);
         const auto beyond = [&](std::uint64_t lead) {
@@ -233,7 +234,7 @@ public:
         };
         if (decoded_ != beyond(leadFrames_)) {
           if (decoded_ != beyond(leadFrames_ + frameLength_))
-            return fail("WmaPayloadFramesMismatch");
+            return fail("WmaPayloadFramesMismatch", true);
           finalPayload_ = true;
         }
         stage(n);
@@ -404,6 +405,8 @@ public:
     result.drained = input.endOfStream && outputFrames == 0 &&
                      (context.sawEndOfStream || input.packets.empty());
     result.failed = status != noErr && status != kInputTemporarilyUnavailable;
+    result.damaged = status == kAudioCodecBadDataError ||
+                     status == kAudioCodecUnsupportedFormatError;
     return result;
   }
 

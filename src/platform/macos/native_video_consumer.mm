@@ -732,7 +732,10 @@ struct NativeVideoConsumer::Impl {
     if (failure == NativeVideoConsumerFailure::None) {
       failure = value;
       try {
-        failureText = message;
+        // A decoder knows why better than this gate does.
+        const bool decoderSaid = value == NativeVideoConsumerFailure::Decoder &&
+                                 error != nullptr && !error->empty();
+        failureText = decoderSaid ? error->c_str() : message;
       } catch (...) {
         // Recording the gate name must never change the latched failure. An
         // allocation refusal here costs the diagnostic, not the fail-closed
@@ -1212,6 +1215,8 @@ struct NativeVideoConsumer::Impl {
 
   [[nodiscard]] PumpStatus pumpPresentation(bool endOfStream,
                                             std::string* error) {
+    std::string unasked;  // what goes wrong is logged all the same
+    if (error == nullptr) error = &unasked;
     const PumpStatus event = consumeOutputEvent();
     if (event == PumpStatus::Failed ||
         event == PumpStatus::MatchedFrameFailure ||
@@ -2023,7 +2028,8 @@ media::NativeMediaConsumeResult NativeVideoConsumer::trySample(
   impl.captions.notePicture(sample);
 
   switch (impl.decoder.submitCMSampleBuffer(nativeSample, sample.generation,
-                                             error, sample.neverShown)) {
+                                             error, sample.neverShown,
+                                             sample.discontinuity)) {
   case VideoDecodeSubmitResult::Backpressure:
     return media::NativeMediaConsumeResult::Backpressure;
   case VideoDecodeSubmitResult::Rejected:
