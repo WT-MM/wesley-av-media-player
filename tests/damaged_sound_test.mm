@@ -1,7 +1,8 @@
 // Sound that is damaged or missing in a file is a silence of the same length:
 // what is heard before and after it is what an undamaged file gives, at the same
 // time. Takes any number of files, and reads each with the source that the app
-// reads it with.
+// reads it with. The damage is in the middle; WAM_TEST_FULL=1 also puts it
+// at two other places, for a full run on a Mac of our own.
 #include "media/damage.hpp"
 #include "media/native_pcm_ring.hpp"
 #include "platform/macos/native_audio_converter.hpp"
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -166,7 +168,8 @@ void check(const char* path) {
     const std::string what = kind;
     if (truth.piecewise && what.starts_with("missing")) continue;
     std::uint64_t damaged = 0;
-    for (const double place : {0.3, 0.5, 0.7}) {
+    const bool full = std::getenv("WAM_TEST_FULL") != nullptr;
+    for (const double place : full ? std::vector{0.3, 0.5, 0.7} : std::vector{0.5}) {
       const auto hurt = static_cast<std::size_t>(static_cast<double>(truth.starts.size()) * place);
       std::size_t last = hurt;  // the sample after the last one that is hurt
       while (++last < truth.starts.size() && what == "missing for a second" && truth.starts[last] < truth.starts[hurt] + static_cast<std::int64_t>(rate)) {}
@@ -197,7 +200,7 @@ void check(const char* path) {
         expect(largestStep(sound.pcm, from, to) <= clean * 1.5f, name + ", " + what + ": no click");
       }
     }
-    std::cout << name << ", " << what << ": " << damaged * 1000 / 3 / rate << " ms of silence\n";
+    std::cout << name << ", " << what << ": " << damaged * 1000 / (full ? 3 : 1) / rate << " ms of silence\n";
     expect(!what.starts_with("missing") || damaged != 0, name + ", " + what + ": counted");
   }
 
