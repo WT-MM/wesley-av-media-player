@@ -187,6 +187,7 @@ FocusScope {
     }
 
     Flickable {
+        objectName: "quickEditScroll"
         id: scroller
         anchors.top: title.bottom
         anchors.left: parent.left
@@ -596,6 +597,61 @@ FocusScope {
             Item {
                 width: 1
                 height: 8
+            }
+
+            // For an HDR source that is encoded again. Only HEVC can stay HDR,
+            // so only there is it a choice.
+            RowLayout {
+                objectName: "exportHdrChoice"
+                width: parent.width
+                height: visible ? implicitHeight + 8 : 0
+                spacing: 3
+                visible: sheet.player.videoHdr && sheet.player.exportFormat === 1
+
+                Repeater {
+                    model: [
+                        {
+                            label: "Keep HDR",
+                            value: true
+                        },
+                        {
+                            label: "Convert to SDR",
+                            value: false
+                        }
+                    ]
+
+                    QuietButton {
+                        required property var modelData
+
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Layout.alignment: Qt.AlignTop
+                        text: modelData.label
+                        accessibleName: modelData.value ? "Keep HDR in the exported file" : "Convert the exported file to SDR"
+                        exclusive: true
+                        compact: true
+                        foreground: sheet.foreground
+                        selectedForeground: sheet.foreground
+                        selectedColor: sheet.quietSurface
+                        hoverColor: sheet.quietSurface
+                        pressedColor: sheet.dark ? "#38ffffff" : "#18000000"
+                        selected: sheet.player.exportKeepHdr === modelData.value
+                        onClicked: sheet.player.setExportKeepHdr(modelData.value)
+                    }
+                }
+            }
+
+            Text {
+                objectName: "exportSdrNote"
+                width: parent.width
+                height: visible ? implicitHeight + 8 : 0
+                visible: sheet.player.videoHdr && !sheet.player.exportStreamCopies && sheet.player.exportFormat !== 1
+                text: "Converted to SDR, so it looks right everywhere."
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+                color: sheet.foreground
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
             }
 
             // The note for the SELECTED preset only. Showing five notes at

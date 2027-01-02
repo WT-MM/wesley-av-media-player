@@ -721,14 +721,16 @@ if(WAM_DEV_FFMPEG_EXECUTABLE AND WAM_TEST_FFPROBE)
   add_test(NAME export_duration COMMAND wam_export_integration_test
     "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}")
   if(APPLE)
-    add_executable(wam_export_output_test export_output_test.cpp)
+    add_executable(wam_export_output_test export_output_test.cpp
+      support/shown_picture.mm)
     target_link_libraries(wam_export_output_test PRIVATE
-      wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+      wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET}
+      "-framework AVFoundation" "-framework CoreMedia" "-framework CoreGraphics" "-framework Foundation")
     foreach(export_case IN ITEMS cut_short copy_cut_short ends_early
                                  trim_markers next_file variable_rate
                                  audio_gap silence tracks chapters turned oversized
                                  cover_art surround stalled file_type
-                                 failures copy_note gif_shape on_gpu phone)
+                                 failures copy_note gif_shape on_gpu phone hdr)
       add_test(NAME export_${export_case} COMMAND wam_export_output_test
         "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}" ${export_case})
       set_tests_properties(export_${export_case} PROPERTIES TIMEOUT 300)

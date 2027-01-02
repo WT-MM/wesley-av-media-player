@@ -2566,6 +2566,7 @@ bool PlayerController::refuseUnexportable() {
   edits.speed = export_speed_;
   edits.preserve_pitch = export_preserve_pitch_;
   edits.format = export_format_;
+  edits.keep_hdr = export_keep_hdr_;
   edits.crop = crop_;
   edits.rotation = video_rotation_;
   edits.flip_horizontal = video_flip_h_;
@@ -2665,6 +2666,13 @@ void PlayerController::setExportFormat(int format) {
   emit exportFormatChanged();
   if (copied != exportStreamCopies())
     emit exportStreamCopiesChanged();
+}
+
+void PlayerController::setExportKeepHdr(bool keep) {
+  if (export_keep_hdr_ == keep)
+    return;
+  export_keep_hdr_ = keep;
+  emit exportKeepHdrChanged();
 }
 
 QString PlayerController::exportFileSuffix() const {

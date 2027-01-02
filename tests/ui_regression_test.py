@@ -1965,6 +1965,31 @@ elif case == 'quickedit':
     check([r['crop'] for r in rows] == [0, 1, 0, 1, 0, 0, 1, 1, 1, 1],
           'the starting rectangle goes with crop mode, a moved one stays')
     check(abs(rows[-1]['cropx'] - 0.2) < 1e-6, 'the moved rectangle is kept as it was')
+    # Keep HDR or convert it: a choice for HEVC, a plain line for the formats that
+    # can only convert, and nothing for a copy or an ordinary source.
+    hdr = root / 'hdr.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-t', '8', '-an',
+                    '-vf', 'format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc',
+                    '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=none', '-tag:v', 'hvc1', str(hdr)],
+                   check=True, timeout=60)
+    says = 'Converted to SDR, so it looks right everywhere.'
+    expected = {(0, 1): (0, says), (1, 1): (1, ''), (1, 0): (1, ''), (2, 1): (0, says), (3, 1): (0, ''), (4, 1): (0, says)}
+    steps = ','.join(f'exportas:0:{form}:{keep}@150' for form, keep in expected)
+    for name, source in (('hdr', hdr), ('sdr', media)):
+        _, reports, _ = run('quickedit-' + name, source, f'await:0:settled@1,quickedit:0:openQuickEdit@600,{steps},quit@300', ms=60000)
+        rows = of(reports, 'test_exportas')
+        print(name, [(r['format'], r['keep'], r['choice'], r['note']) for r in rows], flush=True)
+        check([(r['format'], r['keep']) for r in rows] == list(expected), 'format and choice are taken')
+        check([(r['choice'], r['note']) for r in rows] == (list(expected.values()) if name == 'hdr' else [(0, '')] * len(rows)),
+              f'the sheet offers what the {name} source allows')
+    for theme in ('light', 'dark'):
+        home = root / f'home-{theme}'
+        (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
+        (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n')
+        run('quickedit-shot-' + theme, hdr, 'await:0:settled@1,quickedit:0:openQuickEdit@600,'
+            + ','.join(f'exportas:0:{form}:{keep}@200,grab:0:{root}/hdr-{name}-{theme}.png@300'
+                       for form, keep, name in ((1, 1, 'keep'), (1, 0, 'convert'), (0, 1, 'h264'))) + ',quit@1',
+            ms=60000, home=home, WAM_TEST_GEOMETRY='1100x760+2400+1000')
     # A refused export says why in the error dialog; one that runs holds the window.
     (root / 'saved.mp4').unlink(missing_ok=True)
     _, reports, _ = run('quickedit-export', media, f'await:0:settled@1,export:0:{root}/wrong.mkv@1,report@400,'

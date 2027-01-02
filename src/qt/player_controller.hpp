@@ -192,6 +192,10 @@ class PlayerController final : public QObject,
   // enum round-trip can carry without registering the C++ type.
   Q_PROPERTY(int exportFormat READ exportFormat WRITE setExportFormat NOTIFY
                  exportFormatChanged)
+  // Whether an export of an HDR source stays HDR. Only HEVC can: see
+  // ::wam::EditOptions::keep_hdr.
+  Q_PROPERTY(bool exportKeepHdr READ exportKeepHdr WRITE setExportKeepHdr
+                 NOTIFY exportKeepHdrChanged)
   // True only when the CHOSEN format can be produced without re-encoding,
   // i.e. MKV at 1x with no crop. Drives the sheet's "fast copy" note.
   Q_PROPERTY(bool exportStreamCopies READ exportStreamCopies NOTIFY
@@ -364,6 +368,7 @@ public:
   [[nodiscard]] double trimOut() const { return trim_out_; }
   [[nodiscard]] double exportSpeed() const { return export_speed_; }
   [[nodiscard]] int exportFormat() const;
+  [[nodiscard]] bool exportKeepHdr() const { return export_keep_hdr_; }
   [[nodiscard]] QString exportObstacle() const;
   [[nodiscard]] bool exportStreamCopies() const;
   [[nodiscard]] double cropX() const { return crop_.x; }
@@ -561,6 +566,7 @@ public:
   Q_INVOKABLE void setExportSpeed(double speed);
   Q_INVOKABLE void setExportPreservePitch(bool preserve);
   Q_INVOKABLE void setExportFormat(int format);
+  Q_INVOKABLE void setExportKeepHdr(bool keep);
   // The filename extension the current preset will actually produce, dot
   // included (".mp4", ".webm", ...). The Save dialog needs it for its default
   // suffix, its filter and its suggested name, and getting it from here means
@@ -648,6 +654,7 @@ signals:
   void exportSpeedChanged();
   void exportPreservePitchChanged();
   void exportFormatChanged();
+  void exportKeepHdrChanged();
   void exportStreamCopiesChanged();
   void exportObstacleChanged();
   void cropChanged();
@@ -1317,6 +1324,7 @@ private:
   double export_speed_ = 1.0;
   bool export_preserve_pitch_ = true;
   ::wam::ExportFormat export_format_ = ::wam::ExportFormat::Mp4H264;
+  bool export_keep_hdr_ = true;
   // Per window, and reset on every media change: a rectangle drawn over one
   // shot means nothing over the next file's framing.
   ::wam::CropRect crop_{};

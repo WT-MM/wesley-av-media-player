@@ -144,12 +144,24 @@ int main(int argc, char** argv) {
              !described("av1 (libdav1d) (Main), yuv420p, 9x9").gpu_only && !wide.gpu_only,
          "AV1 has to, where FFmpeg has no decoder of its own for it");
   for (const char* other :
-       {"hevc (Main 10) (hvc1 / 0x1), yuv420p10le(tv, bt2020nc/bt2020/smpte2084, progressive), 9x9",
+       {"hevc (Main 10) (hvc1 / 0x1), yuv420p10le(tv, bt709, progressive), 9x9",
+        "hevc (Rext) (hvc1 / 0x1), yuv422p10le(tv, bt2020nc/bt2020/smpte2084, progressive), 9x9",
         "h264 (High 4:2:2), yuv422p(tv, progressive), 9x9", "h264 (High), yuvj420p(pc, progressive), 9x9",
         "vp9 (Profile 0), yuv420p(pc, progressive), 9x9", "h264 (High), yuv420p(tv, top first), 9x9",
         "h264 (High), yuv420p(bottom coded first (swapped)), 9x9",
         "prores (HQ) (apch / 0x1), yuv422p10le(tv, progressive), 9x9", "mpeg4, yuv420p, 9x9"})
     expect(!described(other).gpu, std::string("not on the GPU: ") + other);
+  const auto hdr = described("hevc (Main 10) (hvc1 / 0x1), yuv420p10le(tv, bt2020nc/bt2020/arib-std-b67, "
+                             "progressive), 9x9",
+                             "    Side data:\n      DOVI configuration record: version: 1.0, profile: 8, "
+                             "level: 4, rpu flag: 1, el flag: 0, bl flag: 1, compatibility id: 4, compression: 0\n");
+  expect(hdr.hdr && hdr.deep && hdr.gpu && !hdr.dolby_only, "HDR in 10 bits stays on the GPU");
+  const auto old_export = described("hevc (Main), yuv420p(tv, bt2020nc/bt2020/smpte2084, progressive), 9x9");
+  expect(old_export.hdr && !old_export.deep && old_export.gpu && !wide.hdr, "so does HDR in 8 bits");
+  expect(described("hevc (Main 10) (dvh1 / 0x1), yuv420p10le(pc), 9x9",
+                   "    Side data:\n      DOVI configuration record: version: 1.0, profile: 5, level: 6, rpu "
+                   "flag: 1, el flag: 0, bl flag: 1, compatibility id: 0, compression: 0\n").dolby_only,
+         "Dolby Vision without an ordinary picture is noticed");
   const auto phone = described("h264 (High), yuv420p(progressive), 9x9", turned);
   expect(phone.gpu && phone.turned && !wide.turned, "a turn the file asks for is noticed");
   expect(described("h264 (High), yuv420p(progressive), 9x9",
@@ -420,6 +432,53 @@ int main(int argc, char** argv) {
     expect(has(line(wam::ExportFormat::Mp4H264), "-t 6 -c:v"),
            "chapters nobody could list are cut by -t");
     source.chapters = "";
+    // HDR: kept by HEVC alone, in 10 bits; anything else is converted, and on
+    // the GPU even when the picture was decoded in memory.
+    const auto kept = [&](const std::string& command) {
+      return has(command, "-profile:v main10") && !has(command, "bt709");
+    };
+    const auto converted = [&](const std::string& command, const char* in) {
+      const auto curve = command.find(std::string(in) + "scale_vt=color_matrix=bt709:color_primaries=bt709:"
+                                                        "color_transfer=iec61966-2-1,");
+      return curve != std::string::npos && !has(command, "main10") &&
+             has(command, "sidedata=mode=delete:type=MASTERING_DISPLAY_METADATA,") &&
+             (has(command, "color_transfer=bt709,setparams=") != has(command, "-loop 0"));
+    };
+    source.hdr = source.deep = true;
+    for (const bool gpu : {true, false}) {
+      source.gpu = gpu;
+      const char* in = gpu ? "," : ",format=p010le,hwupload,";
+      edit.keep_hdr = true;
+      const std::string hevc_kept = line(wam::ExportFormat::Mp4Hevc);
+      expect(kept(hevc_kept) && has(hevc_kept, gpu ? "-pix_fmt videotoolbox_vld" : "-pix_fmt p010le"),
+             "HEVC keeps HDR: " + hevc_kept);
+      for (const auto format : {wam::ExportFormat::Mp4H264, wam::ExportFormat::MkvCopy, wam::ExportFormat::WebmVp9,
+                                wam::ExportFormat::Gif}) {
+        const bool encoded_in_memory = format == wam::ExportFormat::WebmVp9 || format == wam::ExportFormat::Gif;
+        const std::string command = line(format);
+        expect(converted(command, encoded_in_memory ? ",format=p010le,hwupload," : in) &&
+                   has(command, "hwdownload") == encoded_in_memory &&
+                   has(command, "-filter_hw_device vt") == (encoded_in_memory || !gpu),
+               "everything else becomes SDR: " + command);
+      }
+      edit.keep_hdr = false;
+      expect(converted(line(wam::ExportFormat::Mp4Hevc), in) &&
+                 has(line(wam::ExportFormat::Mp4Hevc), "-profile:v main "),
+             "HEVC does when asked: " + line(wam::ExportFormat::Mp4Hevc));
+    }
+    edit.keep_hdr = true;
+    edit.speed = 1.0;
+    wam::EditOptions copied = edit;
+    copied.format = wam::ExportFormat::MkvCopy;
+    copied.rotation = 0;
+    copied.flip_vertical = false;
+    copied.crop = {};
+    std::string copy_line;
+    for (const auto& argument : wam::buildExportProcess("ffmpeg", copied, source).arguments) copy_line += argument + " ";
+    expect(wam::exportUsesStreamCopy(copied) && !has(copy_line, "scale_vt") && !has(copy_line, "hw_device"),
+           "a copy keeps what there is");
+    source.hdr = source.deep = false;
+    source.gpu = true;
     for (const auto format : {wam::ExportFormat::WebmVp9, wam::ExportFormat::Gif})
       expect(!has(line(format), "hwaccel") && !has(line(format), "_vt"),
              "WebM and GIF, encoded in memory, are decoded there");

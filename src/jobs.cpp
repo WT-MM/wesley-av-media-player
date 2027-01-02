@@ -704,6 +704,10 @@ ExportSource parseExportSource(const std::string& printed) {
     }
     if (input && line.find(": rotation of ") != std::string::npos)
       source.turned = true;
+    // "profile: 5, level: 6, ..., compatibility id: 0, ..."
+    if (input && line.find("DOVI configuration record: ") != std::string::npos &&
+        line.find("compatibility id: 0") != std::string::npos)
+      source.dolby_only = true;
     // FFmpeg marks the crop on a GPU picture, but something has to take it.
     int left = 0, right = 0, top = 0, bottom = 0;
     if (input && std::sscanf(line.c_str(), " Frame Cropping: %d/%d/%d/%d", &left,
@@ -728,10 +732,13 @@ ExportSource parseExportSource(const std::string& printed) {
     return video.find(text) != std::string::npos;
   };
   const std::string codec = video.substr(0, video.find_first_of(" ,"));
+  source.hdr = says("smpte2084") || says("arib-std-b67");
+  source.deep = says("p10le") || says("p12le");
   source.gpu = (codec == "h264" || codec == "hevc" || codec == "vp9" ||
                 codec == "av1") &&
-               (says(", yuv420p(") || says(", yuv420p,")) &&
-               !says("yuv420p(pc") && !says("top first") &&
+               (says(", yuv420p(") || says(", yuv420p,") ||
+                (source.hdr && says(", yuv420p10le("))) &&
+               !says("(pc") && !says("top first") &&
                !says("bottom first") && !says("coded first");
   source.gpu_only = codec == "av1" && !says("av1 (lib");
   if (const auto at = video.rfind("SAR "); at != std::string::npos)
@@ -770,6 +777,37 @@ bool encodesOnGpu(const EditOptions& o) {
   (void)o;
   return false;
 #endif
+}
+
+// Whether this export turns an HDR picture into an ordinary one.
+bool convertsToSdr(const EditOptions& o, const ExportSource& source) {
+#ifdef __APPLE__
+  return source.hdr && !exportUsesStreamCopy(o) &&
+         !(o.format == ExportFormat::Mp4Hevc && o.keep_hdr);
+#else
+  (void)o;
+  (void)source;
+  return false;  // needs Apple's converter
+#endif
+}
+
+// An HDR picture as macOS shows it, by Apple's converter, which works on the GPU
+// only. First with the curve of a screen: asked for BT.709 at once, it takes the
+// curve of a camera, and everything comes out too bright. A GIF is that already;
+// the second step is for video, whose players expect BT.709. Mastering data that
+// stayed behind would have them show it wrong.
+std::string toSdr(bool on_gpu, bool gif) {
+  const std::string to = "scale_vt=color_matrix=bt709:color_primaries=bt709:"
+                         "color_transfer=";
+  std::string chain = on_gpu ? "" : "format=p010le,hwupload,";
+  chain += to + "iec61966-2-1,";
+  if (!gif) chain += to + "bt709,";
+  chain += "setparams=color_primaries=bt709:colorspace=bt709:color_trc=";
+  chain += gif ? "iec61966-2-1," : "bt709,";
+  for (const char* data : {"MASTERING_DISPLAY_METADATA", "CONTENT_LIGHT_LEVEL",
+                           "AMBIENT_VIEWING_ENVIRONMENT", "DYNAMIC_HDR_PLUS"})
+    chain += std::string("sidedata=mode=delete:type=") + data + ",";
+  return chain;
 }
 
 // The picture as it is on screen: turned, mirrored, then cropped. FFmpeg has
@@ -976,6 +1014,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   const bool copy = exportUsesStreamCopy(o);
   const bool gif = o.format == ExportFormat::Gif;
   const bool gpu = source.gpu && encodesOnGpu(o);
+  const bool to_sdr = convertsToSdr(o, source);
   ProcessCommand command;
   command.executable = ffmpeg;
   auto& args = command.arguments;
@@ -983,6 +1022,9 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   // small. failureReason reads the levels.
   args = {"-hide_banner", "-loglevel", "level+warning", "-nostdin", "-y",
           "-progress", "pipe:1", "-stats_period", "5"};
+  if (to_sdr && !gpu)
+    args.insert(args.end(), {"-init_hw_device", "videotoolbox=vt",
+                             "-filter_hw_device", "vt"});
   const double start = readingStart(o, source);
   const double lead = o.in_seconds - start;
   if (start > 0.001) {
@@ -1027,7 +1069,9 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     // which is why this branch builds the whole chain itself.
     std::ostringstream chain;
     chain << "[0:V:0]" << pictureTiming(window, lead, speed);
-    chain << pictureShape(o) << pictureRetime(lead, speed) << ','
+    chain << pictureShape(o);
+    if (to_sdr) chain << toSdr(false, true) << "hwdownload,format=p010le,";
+    chain << pictureRetime(lead, speed) << ','
           << "fps=" << kGifFramesPerSecond << ":start_time=0,"
           // Scale AFTER the crop, never before: cropping a scaled frame would
           // map the rectangle to the wrong source pixels. Few GIF viewers
@@ -1094,8 +1138,11 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   // Crop BEFORE anything that changes geometry. Nothing here scales, but the
   // ordering is the rule the GIF branch also follows and the one a future
   // scale step must not break.
-  args.push_back(pictureTiming(window, lead, speed) +
-                 (gpu ? pictureShapeOnGpu(o, source) : pictureShape(o)) +
+  std::string shape = gpu ? pictureShapeOnGpu(o, source) : pictureShape(o);
+  if (to_sdr) shape += toSdr(gpu, false);
+  if (to_sdr && o.format == ExportFormat::WebmVp9)
+    shape += "hwdownload,format=p010le,";
+  args.push_back(pictureTiming(window, lead, speed) + shape +
                  pictureRetime(lead, speed));
   // With an output -t FFmpeg may never end. Its video encoder stops when a
   // picture is rounded up to that time; if the source has been read by then,
@@ -1119,11 +1166,20 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   }
 
   // Named on the GPU too, so that FFmpeg gives up rather than go on without it.
-  const char* const pixels = gpu ? "videotoolbox_vld" : "yuv420p";
+  const bool ten_bits = source.hdr && source.deep && !to_sdr && encodesOnGpu(o);
+  const char* const pixels = gpu || to_sdr ? "videotoolbox_vld"
+                             : ten_bits    ? "p010le"
+                                           : "yuv420p";
   switch (o.format) {
     case ExportFormat::Mp4Hevc:
+      // FFmpeg would take main10 for what the converter gives, which fewer
+      // players know.
+      if (ten_bits || to_sdr)
+        args.insert(args.end(), {"-profile:v", ten_bits ? "main10" : "main"});
+      // 54 in 10 bits looks as good as 65 in 8 or better, for about the size,
+      // and a sky keeps its gradient: 8 bits are too few for PQ and HLG.
       args.insert(args.end(), {"-c:v", "hevc_videotoolbox", "-allow_sw", "1",
-                               "-q:v", "65", "-g", "100000",
+                               "-q:v", ten_bits ? "54" : "65", "-g", "100000",
                                "-force_key_frames", kKeyframes,
                                "-pix_fmt", pixels,
                                // Apple's players refuse the `hev1` sample
@@ -1692,17 +1748,22 @@ int runExport(const detail::CancellationFlag& cancellation,
               std::atomic<double>& progress) {
   ExportSource source;
 #ifdef __APPLE__
-  const bool encodes_sound = !exportUsesStreamCopy(options) &&
-                             options.format != ExportFormat::Gif;
+  const bool encodes = !exportUsesStreamCopy(options);
 #else
-  const bool encodes_sound = false;  // the usual -t there
+  const bool encodes = false;  // the usual -t and no GPU there
 #endif
-  if (exportUsesStreamCopy(options) || encodes_sound ||
-      options.in_seconds > 0.001) {
+  if (exportUsesStreamCopy(options) || encodes || options.in_seconds > 0.001) {
     std::string printed;
     runProcessCommand(cancellation, inspectExportProcess(ffmpeg, options),
                       &printed);
     source = parseExportSource(printed);
+    if (source.dolby_only && !exportUsesStreamCopy(options)) {
+      message =
+          "This Dolby Vision video (profile 5) has no ordinary picture that "
+          "can be exported, so nothing was saved. Choose MKV at 1× without a "
+          "crop or a turn: that copies it as it is.";
+      return 1;
+    }
     // VideoToolbox decodes one picture at a time: on an M3 Max 190 a second at
     // 4K, 360 at 1080p. At speed most of them are dropped, and FFmpeg's decoder
     // on all cores gets through them sooner.
@@ -1714,8 +1775,9 @@ int runExport(const detail::CancellationFlag& cancellation,
       if (turn) source.turn = *turn;
       else source.gpu = false;
     }
-    if (encodes_sound) source.chapters = "";
-    if (encodes_sound && options.out_seconds > options.in_seconds &&
+    if (encodes) source.chapters = "";
+    if (encodes && options.format != ExportFormat::Gif &&
+        options.out_seconds > options.in_seconds &&
         printed.find("\n  Chapters:") != std::string::npos &&
         chaptersFit(options, source)) {
       std::string listed;

@@ -8,6 +8,7 @@
 #include "support/expect.hpp"
 #include "support/player_controller_access.hpp"
 #include "support/process_wait.hpp"
+#include "support/shown_picture.hpp"
 
 #include "jobs.hpp"
 
@@ -27,6 +28,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <tuple>
@@ -1314,7 +1316,138 @@ void onGpu(bool phone) {
          "a source cut short is refused as ever: " + routes() + cut.message);
 }
 
+// An HDR source, in every preset and with both choices, decoded on the GPU and
+// in memory. Judged by the file's tags and by how macOS shows it and the source.
+void highDynamicRange() {
+  constexpr int kWidth = 320, kHeight = 180;
+  const auto difference = [](const std::vector<unsigned char>& a, const std::vector<unsigned char>& b) {
+    if (a.empty() || a.size() != b.size()) return 255.0;
+    double sum = 0.0;
+    for (std::size_t i = 0; i < a.size(); ++i) sum += std::abs(a[i] - b[i]);
+    return sum / static_cast<double>(a.size());
+  };
+  const fs::path calls = directory / "calls";
+  const auto tool = [&](const std::string& trouble) {
+    const fs::path path = directory / "tool";
+    std::ofstream(path) << "#!/bin/sh\ncase \"$*\" in *-progress*) echo \"$*\" >> '" << calls.string()
+                        << "' ;; esac\ncase \"$*\" in\n" << trouble << "\nesac\nexec '" << ffmpeg.string()
+                        << "' \"$@\"\n";
+    fs::permissions(path, fs::perms::owner_all);
+    return path;
+  };
+  const auto finish = [&](const fs::path& program, const EditOptions& options) {
+    wam::BackgroundJob job;
+    require(job.startExport("export", program, options), "export did not start");
+    job.wait();
+    return Result{job.succeeded(), job.message()};
+  };
+  for (const std::string transfer : {"smpte2084", "arib-std-b67"}) {
+    EditOptions options;
+    // Colours above, and a ramp below that 8 bits cannot hold.
+    options.input = make(transfer + ".mp4", {"-f", "lavfi", "-i",
+        "testsrc2=s=640x360:r=24:d=1,format=yuv420p10le,geq=lum='if(lt(Y,260),64+(lum(X,Y)-64)*0.6,64+560*X/W)'"
+        ":cb='if(lt(Y,260),512+(cb(X,Y)-512)*0.5,512)':cr='if(lt(Y,260),512+(cr(X,Y)-512)*0.5,512)',"
+        "setparams=range=tv:color_primaries=bt2020:colorspace=bt2020nc:color_trc=" + transfer,
+        "-c:v", "libx265", "-crf", "8", "-tag:v", "hvc1", "-x265-params",
+        "log-level=none:hdr10=1:max-cll=1000,400:master-display=G(13250,34500)B(7500,3000)R(34000,16000)"
+        "WP(15635,16450)L(10000000,1)"});
+    options.out_seconds = 1.0;
+    const auto source = shownPicture(options.input, kWidth, kHeight);
+    require(!source.empty(), "macOS reads the HDR clip");
+    struct Preset { ExportFormat format; bool keep; const char* name; };
+    for (const Preset preset : {Preset{ExportFormat::Mp4Hevc, true, "HEVC, kept"}, {ExportFormat::Mp4Hevc, false, "HEVC"},
+                                {ExportFormat::Mp4H264, true, "H.264"}, {ExportFormat::MkvCopy, true, "MKV"},
+                                {ExportFormat::WebmVp9, true, "WebM"}, {ExportFormat::Gif, true, "GIF"}}) {
+      for (const bool gpu : {true, false}) {
+        const std::string what = transfer + " as " + preset.name + (gpu ? "" : ", decoded in memory");
+        const bool kept = preset.keep && preset.format == ExportFormat::Mp4Hevc;
+        const bool gif = preset.format == ExportFormat::Gif;
+        options.format = preset.format;
+        options.keep_hdr = preset.keep;
+        options.flip_horizontal = preset.format == ExportFormat::MkvCopy;  // or it would be copied
+        options.output = directory / (std::string("out") + wam::exportFormatExtension(preset.format));
+        fs::remove(calls);
+        const Result result = finish(tool(gpu ? "never) ;;" : "*-hwaccel*) exit 1 ;;"), options);
+        expect(result.succeeded, what + " exports: " + result.message);
+        const std::string log = contents(calls);
+        const bool on_gpu = log.find("-hwaccel") != std::string::npos;
+        expect(on_gpu == (preset.format != ExportFormat::WebmVp9 && !gif) &&
+                   std::count(log.begin(), log.end(), '\n') == (on_gpu && !gpu ? 2 : 1),
+               what + " takes the route it should: " + log);
+        if (!gif) {
+          const std::string tags = probe(options.output, "stream=pix_fmt,color_space,color_transfer,color_primaries", "v:0");
+          expect(tags == (kept ? "yuv420p10le\nbt2020nc\n" + transfer + "\nbt2020\n"
+                               : std::string("yuv420p\nbt709\nbt709\nbt709\n")), what + " is tagged: " + tags);
+          const std::string data = probe(options.output, "stream_side_data=side_data_type", "v:0") +
+                                   probe(options.output, "frame_side_data=side_data_type", "v:0");
+          expect((data.find("Mastering display metadata") != std::string::npos) == kept &&
+                     (data.find("Content light level metadata") != std::string::npos) == kept,
+                 what + (kept ? " keeps its HDR data: " : " has none left: ") + data);
+        }
+        // macOS reads neither WebM nor this MKV, so they are put into an MP4.
+        fs::path seen = options.output;
+        if (preset.format == ExportFormat::MkvCopy)
+          seen = make("seen.mp4", {"-i", options.output.string(), "-vf", "hflip", "-c:v", "h264_videotoolbox",
+                                   "-allow_sw", "1", "-q:v", "90"});
+        else if (preset.format == ExportFormat::WebmVp9)
+          seen = make("seen.mp4", {"-i", options.output.string(), "-c:v", "h264_videotoolbox", "-allow_sw", "1",
+                                   "-q:v", "90"});
+        std::vector<unsigned char> shown;
+        if (gif) {
+          const std::string raw = contents(make("seen.raw", {"-ss", "0.5", "-i", options.output.string(), "-frames:v", "1",
+              "-vf", "scale=320:180:flags=area,format=rgb24", "-f", "rawvideo"}));
+          shown.assign(raw.begin(), raw.end());
+        } else {
+          shown = shownPicture(seen, kWidth, kHeight);
+        }
+        // Of 255 levels. Handing over BT.709 in the camera's curve is 10 off,
+        // and showing PQ as if it were BT.709 is 40.
+        const double off = difference(source, shown);
+        std::cout << what << ": " << off << " levels from the source on average\n";
+        expect(off < (gif ? 9.0 : 4.0), what + " looks as the source does: " + std::to_string(off));
+        if (kept) {
+          const std::string raw = contents(make("ramp.raw", {"-i", options.output.string(), "-frames:v", "1", "-vf",
+              "format=gray10le,crop=iw:1:0:320", "-f", "rawvideo"}));
+          std::set<std::pair<char, char>> levels;
+          for (std::size_t i = 0; i + 1 < raw.size(); i += 2) levels.insert({raw[i], raw[i + 1]});
+          expect(levels.size() > 250, what + " has more levels than 8 bits: " + std::to_string(levels.size()));
+        }
+      }
+    }
+    // A copy is a copy.
+    options.format = ExportFormat::MkvCopy;
+    options.flip_horizontal = false;
+    options.output = directory / "copy.mkv";
+    expect(finish(ffmpeg, options).succeeded &&
+               probe(options.output, "stream=pix_fmt,color_transfer", "v:0") == "yuv420p10le\n" + transfer + "\n" &&
+               probe(options.output, "frame_side_data=side_data_type", "v:0").find("Mastering") != std::string::npos,
+           "a copy of " + transfer + " keeps it");
+  }
+
+  // Dolby Vision profile 5, as FFmpeg describes it. Not exported, but copied.
+  const fs::path dolby = tool(
+      "*framecrc*) echo \"Input #0, mov, from 'a':\"; echo '  Stream #0:0[0x1](und): Video: hevc (Main 10) "
+      "(dvh1 / 0x31687664), yuv420p10le(pc), 640x360, 24 fps (default)'; echo '    Side data:'; echo '      DOVI "
+      "configuration record: version: 1.0, profile: 5, level: 6, rpu flag: 1, el flag: 0, bl flag: 1, compatibility "
+      "id: 0, compression: 0'; exit 0 ;;");
+  EditOptions options;
+  options.input = directory / "smpte2084.mp4";
+  options.out_seconds = 1.0;
+  for (const auto format : {ExportFormat::Mp4H264, ExportFormat::Mp4Hevc, ExportFormat::Gif}) {
+    options.format = format;
+    options.output = directory / (std::string("dolby") + wam::exportFormatExtension(format));
+    fs::remove(calls);
+    const Result refused = finish(dolby, options);
+    expect(!refused.succeeded && refused.message.find("Dolby Vision") != std::string::npos && !fs::exists(calls),
+           "wrong colours are refused, not exported: " + refused.message);
+  }
+  options.format = ExportFormat::MkvCopy;
+  options.output = directory / "dolby.mkv";
+  expect(finish(dolby, options).succeeded, "and the film can still be copied");
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
+    {"hdr", highDynamicRange},
     {"on_gpu", [] { onGpu(false); }},
     {"phone", [] { onGpu(true); }},
     {"cut_short", cutShort},

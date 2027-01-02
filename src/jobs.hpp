@@ -63,6 +63,9 @@ struct EditOptions {
   bool prefer_hardware_encoder = true;
   ExportFormat format = ExportFormat::Mp4H264;
   CropRect crop{};
+  // Whether an HDR source stays HDR, in 10 bits. HEVC alone can hold it: every
+  // other re-encode of one becomes SDR. A copy keeps what there is.
+  bool keep_hdr = true;
   // Which of the source's audio tracks a re-encode uses, counted from 0. A
   // stream copy keeps them all.
   int audio_track = 0;
@@ -233,8 +236,14 @@ struct ExportSource {
   bool indexed = false;
   // A picture VideoToolbox can hand from the decoder through the edits to the
   // encoder and that comes out as it does from FFmpeg's own decoder and
-  // filters: 8-bit 4:2:0, limited range and not interlaced.
+  // filters: 4:2:0, limited range, not interlaced, and 8 bits or HDR.
   bool gpu = false;
+  // PQ or HLG brightness, and whether the picture has more than 8 bits.
+  bool hdr = false;
+  bool deep = false;
+  // Dolby Vision without an ordinary picture underneath (profile 5). Shown as
+  // one, its colours are wrong.
+  bool dolby_only = false;
   // No other decoder in this FFmpeg: the release has none for AV1.
   bool gpu_only = false;
   // Whether the file says to turn or mirror the picture, as phones do, and how.
