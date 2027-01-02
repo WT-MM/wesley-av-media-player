@@ -115,24 +115,27 @@ pub fn Queue.add_folder(mut q: Queue, path: str, mut news: core.news.News) fails
     if q.folders.len() == 1 { news.list_folder(path, false) }
 }
 
-/// A folder's list, if it is one that is due.
-pub fn Queue.listed(mut q: Queue, path: str, names: Vec<str>, mut news: core.news.News) {
+/// A folder's list, if it is one that is due. True if the file now stands among its neighbours.
+pub fn Queue.listed(mut q: Queue, path: str, names: Vec<str>, mut news: core.news.News) -> bool {
     if q.neighbours is .Some(due) && due == path {
         q.neighbours = .None
-        if q.hand is .Followed && q.entries.len() == 1 && q.entries[0].name == path { q.surround(path, names) }
-    } else if q.folders.get_view(0) is .Some(due) && due == path {
+        return q.hand is .Followed && q.entries.len() == 1 && q.entries[0].name == path && q.surround(path, names)
+    }
+    if q.folders.get_view(0) is .Some(due) && due == path {
         q.folders.drop_front(1)
         if q.folders.get_cloned(0) is .Some(next) { news.list_folder(next, false) }
         q.add(names)
     }
+    false
 }
 
-/// The file among its neighbours; of a folder that is too large, those around it.
-fn Queue.surround(mut q: Queue, path: str, names: Vec<str>) {
-    let .Some(at) = names.find_index { name => name == path } else { return }
+/// Of a folder that is too large, those around the file.
+fn Queue.surround(mut q: Queue, path: str, names: Vec<str>) -> bool {
+    let .Some(at) = names.find_index { name => name == path } else { return false }
     let first: u64 = if names.len() <= MOST || at < MOST / 2 { 0 } else { std.num.min(at - MOST / 2, names.len() - MOST) }
     q.entries = [entry(names[i]) for i in first..std.num.min(names.len(), first + MOST)]
     q.current = at - first
+    true
 }
 
 pub fn Queue.shift(mut q: Queue, from: u64, to: u64) {

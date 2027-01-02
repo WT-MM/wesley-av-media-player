@@ -1,0 +1,192 @@
+/// The core with an engine of a few places, in every order of events there is:
+/// a person who plays, seeks, steps, drags and changes the device, and answers
+/// that come when they like, fail, or are lost when another engine takes over.
+namespace core
+
+@derive(Copy, Eq) priv enum Act { Toggle, SeekBack, SeekOn, Step, Drag, DragOn, LetGo, CallOff, Loop, Device, Run, Answer, Fail, TakeOver }
+priv const ACTS: [Act; 14] = [.Toggle, .SeekBack, .SeekOn, .Step, .Drag, .DragOn, .LetGo, .CallOff, .Loop, .Device, .Run, .Answer, .Fail, .TakeOver]
+priv const LENGTH: f64 = 12.0
+
+/// An engine that answers late. It is where it was until it answers.
+priv struct Toy { session: u64, at: f64, paused: bool, device: u32, live: bool, up: bool, due: Vec<Event> }
+
+priv fn facts(live: bool) -> Facts {
+    Facts {
+        engine: if live { .Mpv } else { .Native }, duration: LENGTH, last: 0.0, width: 2.0, height: 2.0, stored_width: 0, stored_height: 0, turns: 0, hdr: false,
+        audio: .Some(1), audio_asked: .None, live, delays_audio: live, deinterlaces: live, repeats: false,
+    }
+}
+priv fn Toy.opens(mut t: Toy) { t.due.push(.Opened { session: t.session, entry: 1, at: t.at, facts: facts(t.live) }) }
+priv fn Toy.hear(mut t: Toy, e: Effect) {
+    match e {
+        .StopSession => { t.up = false }
+        .OpenSession { session, at, settings, .. } => {
+            // What the old session had to say is dropped by its number; the walks see to that.
+            t = Toy { session, at, paused: settings.paused, device: settings.device.id, live: false, up: false, due: [] }
+            t.opens()
+        }
+        .Seek { session, seek, to } => t.due.push(.SeekDone { session, seek, seconds: to })
+        .Step { session, seek, .. } => {
+            let from = t.at
+            for d in t.due { if d is .SeekDone { seconds, .. } { from = seconds } }
+            // Forth and back, so that there are few places.
+            t.due.push(.SeekDone { session, seek, seconds: if from % 6.0 == 0.0 && from < LENGTH { from + 1.0 } else { from - 1.0 } })
+        }
+        .Apply { settings, .. } => {
+            t.paused = settings.paused
+            if t.live { t.device = settings.device.id }
+        }
+        .Preview { session, seek, .. } => t.due.push(.PreviewDone { session, seek })
+        _ => {}
+    }
+}
+
+/// The core cannot be copied, so a state is the way that leads to it, and what is there then.
+/// Two ways to the same `print` are one state.
+priv struct Node { way: Vec<Act>, print: Vec<u8>, acts: Vec<Act>, wrong: str }
+impl Eq for Node { fn eq(a: Self, b: Self) -> bool { a.print == b.print } }
+impl Hash for Node { fn hash(n: Self) -> u64 { n.print.hash() } }
+
+/// What the world makes of an act. None: it cannot happen now.
+priv fn event(a: Act, mut t: Toy) -> Option<Event> {
+    let free = t.due.len() < 2
+    match a {
+        .Toggle => .Some(.Toggle)
+        .SeekBack if free => .Some(.Seek(0.0))
+        .SeekOn if free => .Some(.Seek(6.0))
+        .Step if free => .Some(.Step(1))
+        .Drag => .Some(.Drag(0.0))
+        .DragOn => .Some(.Drag(6.0))
+        .LetGo if free => .Some(.DragEnd(.Some(6.0)))
+        .CallOff => .Some(.DragEnd(.None))
+        .Loop => .Some(.LoopKey)
+        .Device => .Some(.Device(Device { id: 1 - t.device, pinned: true, name: "" }))
+        .Run if t.up && !t.paused && free && t.at < LENGTH => {
+            t.at = (t.at + 6.0).min(LENGTH)
+            .Some(.At { session: t.session, seconds: t.at, left: 0.0 })
+        }
+        .Answer if t.due.len() > 0 => {
+            let e = t.due.remove(0) catch { _ => { return .None } }
+            if e is .Opened { .. } { t.up = true }
+            if e is .SeekDone { seconds, .. } { t.at = seconds }
+            .Some(e)
+        }
+        .Fail if t.due.len() > 0 && t.due[0] is .SeekDone { .. } => {
+            let e = t.due.remove(0) catch { _ => { return .None } }
+            if e is .SeekDone { session, seek, .. } { .Some(.SeekFailed { session, seek }) } else { .None }
+        }
+        .TakeOver if t.up && !t.live => {
+            t.live = true
+            t.due = []
+            .Some(.Opened { session: t.session, entry: 1, at: t.at, facts: facts(true) })
+        }
+        _ => .None
+    }
+}
+
+priv fn tell(move c: Core, move e: Event, mut t: Toy) -> Core {
+    let said: Vec<Effect> = []
+    let after = c.update(move e, mut said)
+    for each in said { t.hear(each) }
+    after
+}
+
+/// Plays a way from the start.
+priv fn follow(way: Vec<Act>) -> Option<Node> {
+    let t = Toy { session: 0, at: 0.0, paused: true, device: 0, live: false, up: false, due: [] }
+    let c = Core.new()
+    c = tell(move c, .Open { source: Source { name: "a", local: false, folder: false }, memory: .None, resume: 0.0, text: [] }, mut t)
+    let possible = true
+    for a in way {
+        if event(a, mut t) is .Some(e) { c = tell(move c, e.clone(), mut t) } else { possible = false }
+    }
+    let node = Node { way: way.clone(), print: print(c, t), acts: [], wrong: wrong(c, t) }
+    for a in ACTS {
+        let other = Toy { due: t.due.clone(), ..t }
+        if event(a, mut other).is_some() { node.acts.push(a) }
+    }
+    c.end()
+    if possible { .Some(node) } else { .None }
+}
+
+/// All that can make a difference later. Of numbers it counts only which is the newest.
+priv fn print(c: Core, t: Toy) -> Vec<u8> {
+    let out: buf<u8> = std.buf.new<u8>()
+    c.view().pack(mut out)
+    let .Some(s) = c.w.session else { return [] }
+    let .Some(f) = c.file else { return [] }
+    let m = f.motion
+    let live = s.live ?? Live.new()
+    s.told.pack(mut out)
+    let go: u64 = if m.go is .Some(g) { (if g.wish == live.go { 1 } else if g.wish == s.start { 2 } else { 3 }) + (if g.step.is_some() { 4 } else { 0 }) } else { 0 }
+    let to: f64 = if m.go is .Some(g) { g.to } else { 0.0 }
+    let drag: u64 = if m.drag is .Some(d) { if d.wish == live.drag { 1 } else { 2 } } else { 0 }
+    let heard: f64 = m.heard
+    go.pack(mut out)
+    to.pack(mut out)
+    drag.pack(mut out)
+    heard.pack(mut out)
+    live.preview.is_some().pack(mut out)
+    t.at.pack(mut out)
+    t.live.pack(mut out)
+    t.up.pack(mut out)
+    t.device.pack(mut out)
+    for e in t.due {
+        let (kind, seconds, newest): (u64, f64, bool) = match e {
+            .SeekDone { seek, seconds, .. } => (1, seconds, seek == live.seek)
+            .PreviewDone { seek, .. } => (2, 0.0, live.preview == .Some(seek))
+            _ => (3, 0.0, true)
+        }
+        kind.pack(mut out)
+        seconds.pack(mut out)
+        newest.pack(mut out)
+    }
+    out.view_of().to_vec()
+}
+
+/// What may never be, and what has to be once everything was answered.
+priv fn wrong(c: Core, t: Toy) -> str {
+    let .Some(f) = c.file else { return "no file" }
+    let previews = t.due.filter({ e => e is .PreviewDone { .. } }).len()
+    if previews > 1 { return "two previews are out" }
+    if t.due.len() > 0 { return "" }
+    let v = f.view(c.w, c.job)
+    if !(v.phase is .Ready) { return "opens for ever" }
+    if t.paused != (!v.playing || f.motion.drag.is_some()) { return "play and engine differ" }
+    if t.device != c.w.device.id { return "another device" }
+    if f.motion.drag.is_none() && v.position != t.at { return "here is not where the engine is" }
+    if f.motion.go.is_some() { return "waits for an answer that never comes" }
+    if f.motion.drag is .Some(d) && c.w.session is .Some(s) && s.live is .Some(live) && live.drag != d.wish { return "the newest picture was not asked for" }
+    ""
+}
+
+@derive(Copy) priv struct Playback { loops: bool }
+impl verify.Model<Node, Act> for Playback {
+    fn init(_m: Self, mut out: Vec<Node>) { if follow([]) is .Some(n) { out.push(n.clone()) } }
+    fn actions(m: Self, n: Node, mut out: Vec<Act>) { for a in n.acts { if m.loops || !(a is .Loop) { out.push(a) } } }
+    fn step(_m: Self, n: Node, a: Act) -> Option<Node> {
+        let way = n.way.clone()
+        way.push(a)
+        follow(way)
+    }
+    fn check(_m: Self, n: Node, mut broken: Vec<verify.FailureId>) {
+        if !n.wrong.is_empty() { broken.push(verify.FailureId.invariant("playback", .Custom(n.wrong.clone()))) }
+    }
+}
+impl verify.Named<Act> for Playback { fn action_name(_m: Self, a: Act) -> str { "${ACTS.find_index({ x => x == a }) ?? 99}" } }
+
+priv fn explore(loops: bool, most: Option<u64>) -> verify.Proof<Act> {
+    verify.spec<Playback, Node, Act>(Playback { loops }).try_explore(.{ name: "playback", max_states: most }).verdict
+}
+
+test "whatever the order, the engine ends up where the window says" {
+    let proof = explore(false, .None)
+    proof.assert_proved()
+    // Not proved by standing still.
+    assert proof is .Proved { stats: .Graph { states, .. } } && states > 10000
+}
+
+test "the same with loops, as far as it goes" {
+    let proof = explore(true, .Some(300000))
+    assert proof is .Proved { .. } | .Bounded { .. }
+}

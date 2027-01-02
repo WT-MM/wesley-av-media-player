@@ -247,11 +247,9 @@ fn File.on(mut f: File, mut w: Window, mut job: Option<Job>, move e: Event, mut 
         .Previous if f.here() > 3.0 => f.seek(START, mut w.ids)
         .Jump(index) if index == w.queue.current => f.seek(START, mut w.ids)
         .Folder { path, names } => {
-            w.queue.listed(path, names, mut news)
-            // The end of the file waited for this list (rule 46).
-            if f.motion.play is .Over(true) && w.queue.neighbours.is_none() {
-                f.motion.play = .Over(false)
-                if w.queue.goes_on(w.prefs.at_end) { w.queue.go_to(w.queue.next(w.prefs.at_end), mut news) }
+            // The end of the file may have waited for this list (rule 46).
+            if w.queue.listed(path, names, mut news) && f.motion.play is .Over(true) && w.queue.goes_on(w.prefs.at_end) {
+                w.queue.go_to(w.queue.next(w.prefs.at_end), mut news)
             }
         }
 
@@ -355,7 +353,7 @@ fn Window.on(mut w: Window, move e: Event, mut news: core.news.News) fails { Why
         .QueueShuffle(seed) => w.queue.shuffle(seed)
         .QueueRepeat(mode) => { w.queue.mode = .Some(mode) }
         .QueueRestore { names, current } => w.queue.restore(names, current)
-        .Folder { path, names } => w.queue.listed(path, names, mut news)
+        .Folder { path, names } => { let _ = w.queue.listed(path, names, mut news) }
         .AskExport | .AskCaptions | .Translate(_) => { fail .NoFile }
         _ => {}
     }
