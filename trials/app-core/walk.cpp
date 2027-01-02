@@ -179,6 +179,8 @@ struct Run {
           person.audio = true, person.audio_id = each.id;
       if constexpr (std::is_same_v<E, event::ChooseText> || std::is_same_v<E, event::AddText> || std::is_same_v<E, event::ToggleText>)
         if (now.file && !(std::is_same_v<E, event::ToggleText> && !before.file->text && !now.file->text)) person.text = true;
+      // A translation that there is already is chosen, not made.
+      if constexpr (std::is_same_v<E, event::Translate>) if (now.file && before.file && before.file->text != now.file->text) person.text = true;
       if constexpr (std::is_same_v<E, event::MadeTrack>)
         if (now.file && now.file->text == TrackKey{Origin::Made, each.track, ""} && before.file->text != now.file->text) person.text = true;
       if constexpr (std::is_same_v<E, event::Device>) person.device = each.device;
