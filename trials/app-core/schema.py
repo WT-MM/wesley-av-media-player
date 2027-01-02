@@ -263,6 +263,10 @@ def write_cpp(items):
                     f'  bool operator==(const {name}&) const = default;',
                     '  static constexpr const char* const kNames[] = {' + ', '.join(f'"{v}"' for v, _ in body) + '};', '};']
         out.append('')
+    out += ['// The place of a variant in its list.', 'template <class T, class V> constexpr std::size_t indexOf = [] {',
+            '  return []<class... A>(std::variant<A...>*) {', '    std::size_t at = 0, found = 0;',
+            '    ((std::is_same_v<A, V> ? found = at++ : at++), ...);', '    return found;',
+            '  }(static_cast<typename T::Value*>(nullptr));', '}();', '']
     out.append('}  // namespace app_core')
     text = '\n'.join(out) + '\n'
     return text.replace('#include <optional>', '#include <optional>\n#include <span>').replace('#include <string>', '#include <string>\n#include <type_traits>\n#include <utility>')

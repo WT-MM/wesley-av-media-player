@@ -1,0 +1,189 @@
+#include "arm.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+namespace app_core {
+namespace {
+
+// Where an effect stands among those for the engine; 0 for all others.
+int engineOrder(const Effect& effect) {
+  switch (effect.value.index()) {
+    case indexOf<Effect, effect::StopSession>: return 1;
+    case indexOf<Effect, effect::OpenSession>: return 2;
+    case indexOf<Effect, effect::Seek>: return 3;
+    case indexOf<Effect, effect::Step>: return 3;
+    case indexOf<Effect, effect::Apply>: return 4;
+    case indexOf<Effect, effect::Preview>: return 5;
+    default: return 0;
+  }
+}
+
+template <class E> std::uint64_t sessionOf(const E& each) {
+  if constexpr (requires { each.session; }) return each.session;
+  else return 0;
+}
+
+}  // namespace
+
+Arm::Arm(const std::string& path) : library_(path) {
+  const auto find = [&](auto& function, const char* name) {
+    function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(library_.symbol(name));
+    if (function == nullptr) {
+      std::fprintf(stderr, "%s has no %s\n", path.c_str(), name);
+      std::exit(2);
+    }
+  };
+  find(make, "app_core_new");
+  find(send, "app_core_send");
+  find(show, "app_core_show");
+  find(free, "app_core_free");
+}
+
+Core::Core(const Arm& arm, bool watched) : arm_(arm), watched_(watched), core_(arm.make()), buffer_(1 << 21) {
+  if (core_ == 0) fail("app_core_new returned 0");
+  const auto length = arm_.show(core_, buffer_.data(), buffer_.size());
+  const auto view = length > 0 ? unpack<View>(std::span(buffer_).first(static_cast<std::size_t>(length - 1))) : std::nullopt;
+  if (!view) fail("a new core has no readable view"); else view_ = *view;
+}
+
+Core::~Core() { arm_.free(core_); }
+
+void Core::fail(const std::string& what) { if (broken.empty()) broken = what; }
+
+const Effects& Core::send(const Event& event) {
+  const auto told_before = told_;
+  const bool dragging_before = dragging_;
+  const View before = view_;
+  const Bytes message = pack(event);
+  auto length = arm_.send(core_, message.data(), message.size(), buffer_.data(), buffer_.size());
+  auto said = length > 0 ? unpack<Effects>(std::span(buffer_).first(static_cast<std::size_t>(length - 1))) : std::nullopt;
+  said_.clear();
+  if (said) said_ = std::move(*said);
+  else fail("send returned " + std::to_string(length));
+  length = arm_.show(core_, buffer_.data(), buffer_.size());
+  auto view = length > 0 ? unpack<View>(std::span(buffer_).first(static_cast<std::size_t>(length - 1))) : std::nullopt;
+  if (view) view_ = std::move(*view);
+  else fail("show returned " + std::to_string(length));
+  note(event);
+  if (watched_ && broken.empty()) judge(event, told_before);
+  if (watched_ && broken.empty()) fail(wrongStep(event, before, view_, said_, told_before, dragging_before));
+  if (!broken.empty() && broken.find('\n') == std::string::npos && !broken.ends_with(';')) {
+    broken += "\n    after " + text(event) + "\n    it said " + text(said_) + "\n    and shows " + text(view_) + ";";
+  }
+  return said_;
+}
+
+// What the world knows from listening: sessions, answers that are due, drags.
+void Core::note(const Event& event) {
+  const auto ours = [&](std::uint64_t session) { return told_ && told_->session == session; };
+  std::visit([&]<class E>(const E& each) {
+    if constexpr (std::is_same_v<E, event::Opened>) {
+      if (!ours(each.session) || (told_->opened && each.entry < told_->entry)) return;
+      told_->opened = true;
+      told_->facts = each.facts;
+      told_->entry = each.entry;
+      told_->seek = told_->preview = 0;
+    } else if constexpr (std::is_same_v<E, event::SeekDone> || std::is_same_v<E, event::SeekFailed>) {
+      if (ours(each.session) && told_->seek == each.seek) told_->seek = 0;
+    } else if constexpr (std::is_same_v<E, event::PreviewDone>) {
+      if (ours(each.session) && told_->preview == each.seek) told_->preview = 0;
+    } else if constexpr (std::is_same_v<E, event::Failed>) {
+      if (ours(each.session)) told_.reset(), dragging_ = false;
+    } else if constexpr (std::is_same_v<E, event::Drag>) {
+      if (told_ && std::isfinite(each.to)) dragging_ = true;
+    } else if constexpr (std::is_same_v<E, event::DragEnd>) {
+      if (!each.to || std::isfinite(*each.to)) dragging_ = false;
+    } else if constexpr (std::is_same_v<E, event::Open> || std::is_same_v<E, event::Close>) {
+      dragging_ = false;
+    } else if constexpr (std::is_same_v<E, event::Seek>) {
+      if (std::isfinite(each.to)) dragging_ = false;
+    } else if constexpr (std::is_same_v<E, event::Skip>) {
+      if (std::isfinite(each.by)) dragging_ = false;
+    }
+  }, event.value);
+  for (const Effect& effect : said_) {
+    std::visit([&]<class E>(const E& each) {
+      if constexpr (std::is_same_v<E, effect::StopSession>) told_.reset();
+      if constexpr (std::is_same_v<E, effect::OpenSession>)
+        told_ = Told{each.session, each.source, each.at, each.settings, each.settings, false, {}, 0, 0, 0};
+      if constexpr (std::is_same_v<E, effect::Seek> || std::is_same_v<E, effect::Step>) {
+        dragging_ = false;
+        if (told_) told_->seek = each.seek;
+      }
+      if constexpr (std::is_same_v<E, effect::Preview>) if (told_) told_->preview = each.seek;
+      if constexpr (std::is_same_v<E, effect::Apply>) if (told_) told_->settings = each.settings;
+    }, effect.value);
+  }
+}
+
+void Core::judge(const Event& event, const std::optional<Told>& before) {
+  // Order, and at most one of each.
+  int last = 0;
+  Settings settings = before ? before->settings : Settings{};
+  bool opened = before && before->opened;
+  if (const auto* now = std::get_if<event::Opened>(&event.value); now && before && before->session == now->session) opened = true;
+  std::uint64_t session = before ? before->session : 0;
+  if (const auto* gone = std::get_if<event::Failed>(&event.value); gone && gone->session == session) session = 0;
+  for (const Effect& effect : said_) {
+    const int order = engineOrder(effect);
+    if (order != 0 && order <= last) return fail("order: effects for the engine are not in theirs, or twice");
+    if (order != 0) last = order;
+    std::visit([&]<class E>(const E& each) {
+      if constexpr (std::is_same_v<E, effect::OpenSession>) {
+        if (each.session == 0 || !sessions_.insert(each.session).second) fail("order: a session number is 0 or used twice");
+        if (!std::isfinite(each.at) || each.at < 0) fail("17: opens at no place");
+        session = each.session;
+        opened = false;
+        settings = each.settings;
+      } else if constexpr (std::is_same_v<E, effect::StopSession>) {
+        if (session == 0) fail("order: stops what does not play");
+        session = 0;
+      } else if constexpr (requires { each.session; }) {
+        if (each.session != session) fail("order: talks to a session that is not the current one");
+        else if (!opened) fail("order: talks to a session that has not opened");
+      }
+      if constexpr (requires { each.seek; })
+        if (each.seek == 0 || !seeks_.insert(each.seek).second) fail("order: a seek number is 0 or used twice");
+      if constexpr (requires { each.to; } && !std::is_same_v<E, effect::StartTranslation>)
+        if (!std::isfinite(each.to) || each.to < 0) fail("17: seeks to no place");
+      if constexpr (std::is_same_v<E, effect::Apply>) {
+        if (each.settings == settings) fail("order: Apply with nothing new");
+        settings = each.settings;
+      }
+      if constexpr (std::is_same_v<E, effect::SavePosition>)
+        if (each.seconds && !(*each.seconds >= 5)) fail("56: saves a position in the first 5 s");
+      if constexpr (requires { each.order; })
+        if (each.job == 0 || !jobs_.insert(each.job).second) fail("order: a job number is 0 or used twice");
+    }, effect.value);
+  }
+  // The view, by itself and against what the engine was told.
+  if (view_.file.has_value() != told_.has_value()) return fail("1, 8, 11: a file without a session, or a session without a file");
+  if (view_.volume < 0 || view_.volume > 4 || view_.rate < 0.25 || view_.rate > 4) return fail("34: volume or rate out of range");
+  if (!view_.queue.empty() && view_.current >= view_.queue.size()) return fail("51: the queue's current entry is none");
+  if (!view_.file) return;
+  const Shown& file = *view_.file;
+  const Settings& now = told_->settings;
+  if ((file.phase == Phase::Ready) != told_->opened) return fail("words: the phase is not that of the session");
+  if (!std::isfinite(file.position) || file.position < 0 || (file.duration > 0 && file.position > file.duration + 1e-6))
+    return fail("17, 20: the position is outside the file");
+  if (file.playing && file.ended) return fail("14: playing and ended");
+  if (file.text && std::none_of(file.text_tracks.begin(), file.text_tracks.end(), [&](const TextTrack& each) { return each.key == *file.text; }))
+    return fail("41: shows a track that is not listed");
+  if (file.source != told_->source) return fail("1: the file shown is not the one opened");
+  if (!told_->opened) return;  // changes wait for it
+  if (now.volume != view_.volume || now.muted != view_.muted || now.rate != view_.rate) return fail("34: the engine was not told the level");
+  if (now.text != file.text) return fail("43f: the engine was not told the subtitles");
+  if (now.text_delay != file.text_delay || now.audio_delay != file.audio_delay) return fail("43e: the engine was not told the delay");
+  if (now.picture != file.picture) return fail("57: the engine was not told the picture");
+  const bool loops = std::holds_alternative<loop::Between>(file.loop.value);
+  const bool repeats = view_.repeat == Repeat::One || (view_.repeat == Repeat::All && view_.queue.size() == 1);
+  if (now.repeat != (repeats && !loops)) return fail("32: the engine was not told to repeat");
+  if (!now.paused && !file.playing) return fail("13: the engine runs, and the file is shown paused");
+  if (now.paused && file.playing && !dragging_) return fail("13: the engine is paused, and the file is shown playing");
+  if (!now.paused && dragging_) return fail("13: the engine runs during a drag");
+}
+
+}  // namespace app_core
