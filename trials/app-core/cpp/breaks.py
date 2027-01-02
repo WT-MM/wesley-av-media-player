@@ -5,7 +5,7 @@ breaks.py <build folder of run.sh> [<another core>.dylib] [words of a name]
 EXPLORE=<explore> breaks.py <build folder> [words of a name]
 
 Every break has to be noticed by the scenes, the walks or the recordings (in
-../tapes and tapes/). One that is not is tried in step with the other core, if
+../tapes). One that is not is tried in step with the other core, if
 there is one, and listed apart. With EXPLORE only that judges, which knows
 nothing of lists, queues and jobs.
 """
@@ -114,7 +114,7 @@ BREAKS = [
     ('54 the rotation comes back unasked', 'file.hpp', 'if (rotation && memory.turned)', 'if (memory.turned)'),
     ('55 the place of an older WAM', 'tracks.hpp', 'if (stored.id != 0 ? id(list[i]) == stored.id : i == stored.place)', 'if (id(list[i]) == stored.id)'),
     ('55 a made track is stored as none', 'tracks.hpp', 'if (!made->path.empty()) return textmemory::Beside{made->path};', ''),
-    ('56 the last 5 s are a place', 'file.hpp', 'const bool none = here() < 5 || (end() > 0 && here() > end() - 5);', 'const bool none = here() < 5;'),
+    ('56 the last 5 s are a place', 'file.hpp', '(end() > 0 && here() > end() - 5) || motion.isOver()', 'motion.isOver()'),
     ('57 turns do not swap the sides', 'file.hpp', 'return picture.turns % 2 == 0 ?', 'return picture.turns % 4 == 0 || picture.turns % 4 == 3 ?'),
     ('58 the out point stays', 'file.hpp', 'if (to && from >= *to) to.reset();', ''),
     ('58 a crop outside the picture', 'file.hpp', 'within(wanted.x, 0, 1 - *width)', 'within(wanted.x, 0, 1)'),
@@ -175,12 +175,14 @@ def attempt(item):
         said = run('nice', '-n', '10', explore, here / 'core.dylib', timeout=900)
         shutil.rmtree(here)
         return name, 'the explorer' if said.returncode else who, said.stdout.strip()[:120]
-    tapes = [f'tape={tape}' for folder in (HERE / 'tapes', HERE.parent / 'tapes') for tape in sorted(folder.glob('*.tape'))]
+    tapes = [f'tape={tape}' for tape in sorted((HERE.parent / 'tapes').glob('*.tape'))]
     for walks, other in [('4000', None), (None, None), ('60000', None)] + ([('4000', OTHER)] if OTHER else []):
         if walks is None:
             said = run('nice', '-n', '10', OUT / 'check', here / 'core.dylib', *tapes, timeout=900)
             if said.returncode != 0:
                 shutil.rmtree(here)
+                if said.returncode != 1:
+                    sys.exit(f'the recordings cannot be read: {said.stderr}')
                 wrong = [line for line in said.stdout.splitlines() if '.tape: ' in line and not line.endswith(', 0 answers part')]
                 return name, 'recordings', ', '.join(line.split('/')[-1].split(':')[0] for line in wrong)[:100]
             continue
