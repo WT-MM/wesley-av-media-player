@@ -32,7 +32,8 @@ struct Job {
   std::vector<Promise> makes;
   std::vector<Added> away{};  // what it made for its file while that is not open
   std::vector<Question> questions{};
-  bool past{false};  // the entry of a playlist that it was ordered for is over: nothing of it is listed any more
+  bool ending{false};  // it has been told to end
+  bool past{false};    // the entry of a playlist that it was ordered for is over: nothing of it is listed any more
 
   // Whether its tracks belong to this file as it is now.
   [[nodiscard]] bool isOf(const File& file) const { return !past && source == file.source.name; }
@@ -65,6 +66,7 @@ class WindowCore {
   void chooseText(File& file, const std::optional<TrackKey>& key);
 
   void letGo(const File& file, bool past, News& news);
+  void endJob(News& news);
   template <class Order> [[nodiscard]] std::optional<Order> takeAsked(News& news);
   void startExport(const ExportOrder& order, const std::string& path, News& news);
   void startCaptions(const CaptionOrder& order, const std::string& path, News& news);

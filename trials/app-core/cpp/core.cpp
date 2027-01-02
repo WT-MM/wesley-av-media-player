@@ -182,7 +182,7 @@ auto WindowCore::others(News& news) {
       [&](const event::ExportTo& e) { if (const auto order = takeAsked<ExportOrder>(news)) startExport(*order, e.path, news); },
       [&](const event::CaptionsTo& e) { if (const auto order = takeAsked<CaptionOrder>(news)) startCaptions(*order, e.path, news); },
       [&](const event::Translate& e) { if (file_) translate(*file_, e.to, news); else refuse(news, why::NoFile{}); },
-      [&](const event::CancelJob&) { if (job_) news.say(effect::CancelJob{job_->number}); },
+      [&](const event::CancelJob&) { if (job_) endJob(news); },
       [&](const event::MadeTrack& e) { made(e); },
       [&](const event::JobAsks& e) {
         auto& asked = job_->questions;
@@ -266,10 +266,15 @@ Kept WindowCore::leave(bool for_good, News& news) {
 // what they made for a file that may come back.
 void WindowCore::letGo(const File& file, bool past, News& news) {
   if (!job_ || !job_->isOf(file)) return;
-  if (job_->kind == JobKind::Translation) news.say(effect::CancelJob{job_->number});
+  if (job_->kind == JobKind::Translation && !job_->ending) endJob(news);
   job_->past = past;
   for (const Promise& each : job_->makes)
     if (const auto made = file.tracks.kept.find(madeKey(each.track)); made != file.tracks.kept.added.end()) job_->away.push_back(*made);
+}
+
+void WindowCore::endJob(News& news) {
+  job_->ending = true;
+  news.say(effect::CancelJob{job_->number});
 }
 
 // A subtitle file that a person adds or opens with the file.

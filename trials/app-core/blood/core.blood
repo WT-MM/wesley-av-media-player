@@ -182,7 +182,12 @@ fn on(mut w: Window, mut file: Option<File>, mut job: Option<Job>, move e: Event
         .ExportTo(path) => export_to(mut w.asked, mut job, move path, mut w.ids, mut news)?
         .CaptionsTo(path) => captions_to(mut w.asked, mut job, move path, mut w.ids, mut news)?
         .AskedNowhere => { w.asked = .None }
-        .CancelJob => { if job is .Some(j) { news.cancel(j.number) } }
+        .CancelJob => {
+            if move job is .Some(j) {
+                j.cancel(mut news)
+                job = .Some(j)
+            } else { job = .None }
+        }
         .MadeTrack { track, path, language, complete, .. } => made(mut job, mut file, track, move path, move language, complete, w.prefs)
         .JobEnded { end, .. } => {
             if move job is .Some(j) { j.end(mut file, move end, mut news) }

@@ -7,6 +7,8 @@ pub struct Promise { track: u64, of: Option<TrackKey>, offer: bool }
 pub linear struct Job {
     number: u64
     source: str
+    /// It has been told to end.
+    ending: bool
     /// The entry of a playlist that it was ordered for is over: nothing of it is listed any more.
     past: bool
     kind: JobKind
@@ -18,6 +20,10 @@ pub linear struct Job {
     questions: Vec<Question>
 }
 
+pub fn Job.cancel(mut j: Job, mut news: core.news.News) {
+    j.ending = true
+    news.cancel(j.number)
+}
 /// Whether its tracks belong to this file as it is now.
 fn Job.is_of(j: Job, source: str) -> bool { !j.past && j.source == source }
 
@@ -43,7 +49,7 @@ pub fn File.caption_order(f: File, w: Window, job: Option<Job>) -> CaptionOrder 
 /// The only way to get a job.
 fn start(mut job: Option<Job>, number: u64, source: str, move kind: JobKind, audio: Option<u64>, move makes: Vec<Promise>) fails { Why } {
     match move job {
-        .None => { job = .Some(Job { number, source: source.clone(), past: false, kind, audio, makes, away: [], questions: [] }) }
+        .None => { job = .Some(Job { number, source: source.clone(), ending: false, past: false, kind, audio, makes, away: [], questions: [] }) }
         .Some(running) => {
             job = .Some(running)
             fail .Busy
@@ -128,7 +134,7 @@ pub fn let_go(mut job: Option<Job>, source: str, mut kept: Kept, past: bool, mut
     match move job {
         .Some(j) => {
             if j.is_of(source) {
-                if j.kind is .Translation { news.cancel(j.number) }
+                if j.kind is .Translation && !j.ending { j.cancel(mut news) }
                 j.past = past
                 for a in move std.mem.take(mut kept.added) { if a is .Made(made) && j.makes.find_index({ p => p.track == made.track }).is_some() { j.away.push(move a) } }
             }
