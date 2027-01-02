@@ -2338,6 +2338,72 @@ void testTheDeviceStopsSoonAfterTheEnd() {
   }
 }
 
+// A file without sound, started and paused, whose only picture is on screen and
+// whose source and decoder have nothing left.
+struct OnTheLastPicture {
+  std::shared_ptr<GraphState> state = std::make_shared<GraphState>();
+  std::shared_ptr<NativeMediaSessionWake> wake;
+  std::unique_ptr<NativeMediaSession> session;
+
+  explicit OnTheLastPicture(media::MediaTime pictureEnd) {
+    state->descriptor = descriptor({10, 1}, false);
+    state->lastPictureEnd = pictureEnd;
+    session = sessionFor(&state, &wake, true, true);
+    expect(prepare(*session, prepareCommand(0.0)) == NativeMediaSessionCommandStatus::Accepted,
+           "silent fixture Prepare accepted");
+    static_cast<void>(waitFact<protocol::Prepared>(*session, "silent fixture Prepared"));
+    expect(session->start({{{1}, {2}}, {7}, true}) == NativeMediaSessionCommandStatus::Accepted,
+           "silent fixture Start accepted");
+    static_cast<void>(waitFact<protocol::Started>(*session, "silent fixture Started"));
+    state->blockCapacity.store(false, std::memory_order_release);
+    for (int i = 0; i != 10; ++i) {
+      wake->video().signal(wake->video().context);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    expect(!NativeMediaSessionTestAccess::facts(*session).ending,
+           "paused on its last picture a file has not ended");
+  }
+};
+
+// Without sound nothing is heard to the end: the last picture is given to the
+// screen, and the file has ended when that picture has been shown for as long
+// as it lasts. A loop cut it short, and so did the next file of a queue.
+void testAFileWithoutSoundEndsWithItsLastPicture() {
+  using Clock = std::chrono::steady_clock;
+  for (const int rate : {24, 30, 60}) {
+    OnTheLastPicture last({1, rate});
+    const auto plays = Clock::now();
+    expect(last.session->setRunState({{{1}, {3}}, {7}, false, 1.0}) ==
+               NativeMediaSessionCommandStatus::Accepted,
+           "silent fixture plays");
+    const auto ended = waitFact<protocol::Ended>(*last.session, "silent fixture Ended");
+    const double shown = std::chrono::duration<double>(Clock::now() - plays).count();
+    expect(shown >= 1.0 / rate, "the last picture is shown for its whole time at " +
+                                    std::to_string(rate) + " fps: " + std::to_string(shown * 1000) + " ms");
+    expect(ended.finalPositionSeconds == 1.0 / rate, "and the file ends where that picture does");
+  }
+}
+
+// The picture lane is as drained there as after an end.
+void testADragFromTheLastPictureWithoutSound() {
+  OnTheLastPicture last({1, 30});
+  expect(last.session->preparePreviewHandoff() == NativeMediaSessionCommandStatus::Accepted,
+         "a drag can begin on the last picture");
+  waitUntil([&] { return NativeMediaSessionTestAccess::facts(*last.session).previewHandoffReady; },
+            "its preview lane gets ready");
+  expect(last.state->previewQuiesces.load(std::memory_order_acquire) == 0,
+         "the drained picture lane is not asked to hand over");
+  auto target = last.session->preflightPreviewTarget(2.0);
+  require(target.has_value() &&
+              last.session->previewFrame({{{1}, {3}}, {7}, {9}, {1}, 2.0}, std::move(*target)) ==
+                  NativePreviewFrameRequestStatus::Accepted,
+          "the drag asks for a picture");
+  static_cast<void>(waitObservations(
+      *last.session,
+      [](const NativeMediaSessionObservations& seen) { return seen.previewPresented.has_value(); },
+      "and gets it"));
+}
+
 // A commit that lands inside the last frame's presentation interval. Media
 // exhaustion arriving between CommitReady and the Router's promised
 // post-commit SetRunState must not latch Ended inside the handshake: Ended
@@ -3020,6 +3086,8 @@ int main(int argc, char** argv) {
   testGainMuteAndExactProofObservations();
   testExhaustionStopsAudioBeforeOneEnded();
   testTheDeviceStopsSoonAfterTheEnd();
+  testAFileWithoutSoundEndsWithItsLastPicture();
+  testADragFromTheLastPictureWithoutSound();
   testNearEndCommitHoldsEndingUntilItsRunStateLands();
   testStopWinsEndedPreviewPresentationCompletion();
   testUndrainedEndedTakesNewerRunStamp();

@@ -81,6 +81,9 @@ class SessionVideoPort {
   highestExposedGeneration() noexcept = 0;
   [[nodiscard]] virtual std::uint64_t lastOutputEventSequence() noexcept = 0;
   [[nodiscard]] virtual std::uint64_t nextDueHostTicks() noexcept = 0;
+  // Where the picture that was given to the screen last ends. Invalid before
+  // the first one of a generation.
+  [[nodiscard]] virtual media::MediaTime lastPictureEnd() noexcept { return {}; }
   [[nodiscard]] virtual std::optional<NativeTrackedVideoEvent>
   takeOutputEvent() noexcept = 0;
   [[nodiscard]] virtual NativeVideoConsumerPreviewProgress quiesceForPreview(

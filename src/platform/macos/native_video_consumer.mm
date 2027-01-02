@@ -1202,6 +1202,7 @@ struct NativeVideoConsumer::Impl {
     heldFrame.reset();
     ++submittedFrames;
     submittedGeneration = generation;
+    submittedEnd = *intervalEnd;
     nextFrameSequence =
         submittedSequence.value == std::numeric_limits<std::uint64_t>::max()
             ? NativeTrackedFrameSequence{}
@@ -1329,6 +1330,7 @@ struct NativeVideoConsumer::Impl {
   std::uint64_t submittedFrames{0};
   // The generation of the last submitted frame.
   std::uint64_t submittedGeneration{0};
+  MediaTime submittedEnd{};
   std::uint64_t drawnFrames{0};
   media::MediaTime firstDrawPts{};
   std::uint64_t discardedPrerollFrames{0};
@@ -2515,6 +2517,12 @@ std::uint64_t NativeVideoConsumer::nextDueHostTicks() const noexcept {
   return impl_ == nullptr
              ? 0
              : (impl_->nextDue ? impl_->nextDue->hostTicks : 0);
+}
+
+media::MediaTime NativeVideoConsumer::lastPictureEnd() const noexcept {
+  return impl_ != nullptr && impl_->submittedGeneration == impl_->generation
+             ? impl_->submittedEnd
+             : media::MediaTime{};
 }
 
 NativeVideoConsumerFacts NativeVideoConsumer::facts() const noexcept {

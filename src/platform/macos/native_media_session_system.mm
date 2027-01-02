@@ -103,6 +103,9 @@ class ConsumerVideoPort final : public SessionVideoPort {
   std::uint64_t nextDueHostTicks() noexcept override {
     return consumer_.nextDueHostTicks();
   }
+  media::MediaTime lastPictureEnd() noexcept override {
+    return consumer_.lastPictureEnd();
+  }
   std::optional<NativeTrackedVideoEvent> takeOutputEvent() noexcept override {
     return consumer_.takeOutputEvent();
   }
