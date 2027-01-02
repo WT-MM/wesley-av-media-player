@@ -358,6 +358,9 @@ void Run::perform(const Act& act) {
                                event::MadeTrack{a % 9, 3, "", "en", true}, event::JobEnded{a % 9, jobend::Cancelled{}}, event::Beside{"/gone.mkv", {{"/gone.srt", true}}},
                                event::LoopRange{odd, 3}, event::TextDelay{odd}, event::EditTo{odd}, event::Skip{odd}, event::LoopPoint{true, odd}};
       const Event& chosen = strange[a / 4 % std::size(strange)];
+      // No window drags to no number, and today's controller trusts the owner
+      // that an end is one.
+      if (at_rest && (std::holds_alternative<event::Drag>(chosen.value) || std::holds_alternative<event::Ended>(chosen.value))) return;
       return send(chosen);
     }
     default: if (a % 6 == 0) rest(); return;

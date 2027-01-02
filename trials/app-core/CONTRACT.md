@@ -110,7 +110,7 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 8. `Failed` empties the window and tells `OpenFailed`. The queue keeps its place.
    [B039, ui_failed, ui_queue]
 9. A takeover (E8) keeps everything of the file but its facts. A seek that was
-   waiting is sent again. [f293bde2 65c35047 013f8569 1ab2abc0]
+   waiting is sent again. Its `Opened` says where the engine is, as `At` does. [f293bde2 65c35047 013f8569 1ab2abc0]
 10. A new entry of a playlist (E9) replaces the facts and starts where it says. A drag
     ends, a waiting seek is forgotten, loop and edit go, tracks are forgotten until `Listed`, subtitles that were chosen off
     stay off, any other choice of a track becomes automatic. [ui_playlisttitle]
