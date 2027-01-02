@@ -1491,11 +1491,11 @@ void PlayerController::setMaximumVolume(double maximum) {
     return;
   maximum_volume_ = normalized;
   // A window sitting above the new ceiling comes down at once rather than
-  // staying loud until the next time something touches the level. setVolume
+  // staying loud until the next time something touches the level. applyVolume
   // re-clamps against the maximum just installed, so the value it lands on is
-  // exactly the new ceiling.
+  // exactly the new ceiling. Not setVolume, which unmutes.
   if (volume_ > maximum_volume_) {
-    setVolume(maximum_volume_);
+    applyVolume(maximum_volume_);
     emit volumeClamped();
   }
 }

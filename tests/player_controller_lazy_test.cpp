@@ -349,6 +349,14 @@ int main(int argc, char **argv) {
     expect(wam::qt::PlayerControllerTestAccess::provisionRuntime(controller) &&
                controller.open(next) && nearlyEqual(controller.volume(), 0.42) &&
                controller.muted(), "recalling the incoming gain preserves window mute");
+    settings.setMaximumVolume(4.0);
+    controller.setVolume(3.0);
+    controller.setMuted(true);
+    int clamped = 0;
+    QObject::connect(&controller, &wam::qt::PlayerController::volumeClamped, [&] { ++clamped; });
+    settings.setMaximumVolume(1.5);
+    expect(nearlyEqual(controller.volume(), 1.5) && clamped == 1, "a lower maximum brings the volume down");
+    expect(controller.muted(), "and leaves a muted window muted");
   }
   {
     using Access = wam::qt::PlayerControllerTestAccess;
