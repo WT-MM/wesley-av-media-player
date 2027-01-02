@@ -77,6 +77,7 @@ struct Run {
   Queue queue;
   std::optional<Lists> read, listed;
   std::uint64_t session{0};  // the current one before the event
+  bool end_due{false};       // and whether its end was due (rule 27)
   Tape* tape;
   std::string wrong{};
   std::optional<TrackKey> text_chosen{};  // by hand, in this file
@@ -97,6 +98,7 @@ struct Run {
     if (!wrong.empty() || !core.broken.empty()) return;
     const View before = core.view();
     session = core.told() ? core.told()->session : 0;
+    end_due = core.told() && core.told()->end_due;
     core.send(event);
     if (tape) tape->push_back({event, core.said()});
     if (!core.broken.empty()) return;
@@ -193,9 +195,9 @@ struct Run {
       if constexpr (std::is_same_v<E, event::Jump>)
         if (!(before.file && static_cast<int>(each.index) == queue.list.current())) jump(static_cast<int>(std::min<std::uint32_t>(each.index, INT32_MAX)));
       if constexpr (isPlayback<E>) queue.goes_on = false;
-      if constexpr (std::is_same_v<E, event::Ended>) {
+      if constexpr (std::is_same_v<E, event::Ended> || std::is_same_v<E, event::SeekFailed> || std::is_same_v<E, event::DragEnd>) {
         // Rule 27: nothing took it back to its start, so the queue has its turn.
-        const bool over = before.file && !before.file->ended && before.file->playing && each.session == session && now.file && now.file->ended;
+        const bool over = before.file && !before.file->ended && before.file->playing && now.file && now.file->ended && (std::is_same_v<E, event::Ended> || end_due);
         const bool goes = over && (queue.by_hand || before.repeat == Repeat::All || person.prefs.at_end == AtEnd::Next);
         need((core.said<effect::OpenEntry>() != nullptr) == (goes && queue.list.nextIndex() >= 0), "27, 44: the next entry is not asked for, or unasked");
         if (over) queue.goes_on = goes && queue.list.nextIndex() < 0 && queue.neighbours;
@@ -326,9 +328,10 @@ struct Run {
     need(engine.settings == core.told()->settings, "the harness lost track");
     need(engine.device == person.device, "6: plays on a device that was not chosen last");
     if (!core.dragging()) {
-      need(std::abs(file.position - engine.position) < close, "20: here is not where the engine is, at rest\n    shown " + std::to_string(file.position) + ", the engine at " + std::to_string(engine.position));
+      need(std::abs(file.position - engine.shown) < close, "20: here is not where the engine is, at rest\n    shown " + std::to_string(file.position) + ", the engine at " + std::to_string(engine.shown));
       need(engine.settings.paused == !(file.playing || file.ended) || file.ended, std::string("13: playing and the engine disagree, at rest\n    shown ") + (file.playing ? "playing" : "paused") + (file.ended ? ", ended" : "") + "; the engine " + (engine.settings.paused ? "is paused" : "plays"));
     }
+    need(!(engine.ended && file.playing && !core.dragging()), "27: shown playing, and the engine stands at the end");
     need(file.audio == engine.facts.audio, "43c: shows another audio track than plays");
     if (person.audio && engine.facts.audio && std::any_of(file.audio_tracks.begin(), file.audio_tracks.end(), [&](const AudioTrack& each) { return each.id == person.audio_id; }))
       need(engine.facts.audio == person.audio_id || (engine.facts.engine == Engine::Native && person.audio_id >= 5) || core.told()->entry > 1 || person.audio_id == 0,
@@ -433,7 +436,7 @@ void Run::perform(const Act& act) {
       const double none[] = {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(), -1e300, 1e300};
       const double odd = none[a % 4];
       const Event strange[] = {event::Seek{odd}, event::Drag{odd}, event::Volume{odd}, event::Rate{odd}, event::At{a % 5, none[a % 2], odd}, event::SeekDone{a % 5, a % 7, world.now ? world.now->position : 3},
-                               event::PreviewDone{a % 5, a % 7}, event::Ended{a % 5}, event::Tracks{"/gone.mkv", true, {}, {}, {1, 2}}, event::Folder{"/gone", {"/gone/x"}},
+                               event::PreviewDone{a % 5, a % 7}, event::Ended{world.now && world.now->number == a % 5 ? 1000000 + a : a % 5}, event::Tracks{"/gone.mkv", true, {}, {}, {1, 2}}, event::Folder{"/gone", {"/gone/x"}},
                                event::MadeTrack{a % 9, 3, "", "en", true}, event::JobEnded{a % 9, jobend::Cancelled{}}, event::Beside{"/gone.mkv", {{"/gone.srt", true}}},
                                event::LoopRange{odd, 3}, event::TextDelay{odd}, event::EditTo{odd}, event::Skip{odd}, event::LoopPoint{true, odd}};
       const Event& chosen = strange[a / 4 % std::size(strange)];

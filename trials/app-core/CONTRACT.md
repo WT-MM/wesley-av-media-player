@@ -55,7 +55,8 @@ negative or huge; an event whose number makes no sense changes nothing.
   or still come. Each says where the engine is now. An engine that cannot go exactly
   there goes as near as it can. `Step` starts from where the last seek lands.
 - E4 `At` says where playback is, and for how long the picture on screen goes on
-  (`left`, 0 unknown). Until a seek is answered it may still be the old place.
+  (`left`, 0 unknown). Until a seek is answered it may still be the old place. Where the
+  sound is longer than the picture it stops with the last picture, before `Ended`.
 - E5 `Preview` is answered by one `PreviewDone`, drawn or not. An engine that has to
   go there to draw says so with `At`.
 - E6 `Ended` comes once each time playback runs to the end. The last picture
@@ -146,7 +147,8 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 19. If the newest seek fails, here is again what the engine last said, be it in the
     answer to an older one.
 20. Here is: the drag's target, else the waiting seek's, else, while opening, where
-    it will start, else what the engine last said. A waiting step does not move it.
+    it will start, else what the engine last said. A waiting step does not move it. Once it
+    has ended it is at its end, if that is known, whatever the last `At` was.
 21. `Step` while playing only pauses. Otherwise it is sent, also at the end, and takes
     the place of a waiting seek. While opening it only pauses. [B034]
 22. The first `Drag` begins a drag. One `Preview` is out at a time, also from one drag
@@ -166,7 +168,9 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 
 **The end, and loops**
 
-27. `Ended` counts unless a seek is waiting or a drag is on. If the file wants to
+27. `Ended` counts unless a seek is waiting or a drag is on. If that seek fails, or the
+    drag is called off, and the engine has not moved since, it counts then. If the end had
+    counted before, the file has simply ended: nothing takes it back a second time. If the file wants to
     play, the first of these that fits happens, in the same answer: the loop takes it
     back (31); the queue repeats this entry, `Seek` to 0; the queue goes on (44) and has
     a next entry, `OpenEntry`; else nothing. In the last two cases the file has ended,

@@ -58,6 +58,8 @@ class Core {
     std::uint32_t entry{0};
     std::uint64_t seek{0};     // waiting for its answer
     std::uint64_t preview{0};  // the same
+    // The engine stands at the end since it said so. Due: that did not count yet.
+    bool at_end{false}, end_due{false};
     std::optional<double> pictured;  // the last place a preview was asked for, in this drag
   };
   [[nodiscard]] const std::optional<Told>& told() const { return told_; }
