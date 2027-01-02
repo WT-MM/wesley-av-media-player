@@ -17,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -1610,6 +1611,21 @@ void testMultiProgramSelection() {
          "only the selected program's tracks are described");
   expect(outcome.asset->descriptor()->inventory.video == 1,
          "the inventory counts only the selected program's video streams");
+
+  // A recording can begin between the two programs' tables.
+  std::ifstream whole(path, std::ios::binary);
+  std::string bytes{std::istreambuf_iterator<char>(whole), {}};
+  for (std::size_t at = 0; at + 188 <= bytes.size(); at += 188)
+    if ((bytes[at + 1] & 0x1F) == 0x10 && bytes[at + 2] == 0) {  // PID 0x1000
+      bytes.erase(at, 188);
+      break;
+    }
+  const std::filesystem::path late = root / "multiprogram-late.ts";
+  std::ofstream(late, std::ios::binary) << bytes;
+  const auto second = prepareMpegTsLocalFile(late, {});
+  expect(second.status == MediaSourceOpenStatus::Ready && second.asset &&
+             second.asset->programNumber() == 1,
+         "PAT order decides, not which program's table arrives first");
 }
 
 // ---------------------------------------------------------------------------

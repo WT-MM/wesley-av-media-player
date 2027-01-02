@@ -1093,9 +1093,8 @@ scanPrograms(ReadWindow& window, const MpegTsFraming& framing,
         ++out.pmtCount;
       }
       const ProgramGrade grade = gradeProgram(table);
-      // Strictly greater, so PAT order breaks every tie: an equally-graded
-      // program later in the PAT never displaces one already chosen.
-      if (grade > bestGrade) {
+      // PAT order breaks every tie, whichever program's PMT arrives first.
+      if (grade > bestGrade || (grade == bestGrade && i < bestIndex)) {
         out.pmt = table;
         out.hasPmt = true;
         bestGrade = grade;
