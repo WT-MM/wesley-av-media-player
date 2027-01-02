@@ -189,6 +189,8 @@ int main(int argc,char**argv) {
    std::this_thread::sleep_for(100ms);  // Every wait looks again within 20 ms.
  };
  const auto soon=[](auto done) {return waitUntil(done,30s);};
+ // The job has asked just before, or is about to: it takes its time from there.
+ const auto silent_now=[&](auto there) {const bool reached=soon(there);std::this_thread::sleep_for(300ms);return reached;};
  const auto saved=[&]{std::ifstream in(request.output_srt);return std::string(std::istreambuf_iterator<char>(in),{});};
  for(const int where:{1,2,3,4,5}) {
    // It is given the time a slow one needs, and then Whisper does the job.
@@ -197,7 +199,7 @@ int main(int argc,char**argv) {
    stuck=where;blocked=0;thaw=false;
    wam::CaptionService service;
    expect(service.start(request),"start refused");
-   expect(soon([&]{return blocked==1;}),what+" was not reached");
+   expect(silent_now([&]{return blocked==1;}),what+" was not reached");
    later(wam::kCaptionPatience-5s);
    expect(blocked==1 && service.running() && service.status().error.empty(),what+" was given up too soon");
    bool told=false;
@@ -230,7 +232,7 @@ int main(int argc,char**argv) {
    auto lone=request;lone.tools.model=root/"gone.bin";
    write(request.output_srt,"keep old output");
    wam::CaptionService service;
-   expect(service.start(lone) && soon([&]{return blocked==1;}),"the service was not reached");
+   expect(service.start(lone) && silent_now([&]{return blocked==1;}),"the service was not reached");
    later(wam::kCaptionPatience+1s);later(wam::kCancelPatience);
    expect(soon([&]{return service.finished();}) && saved()=="keep old output" &&
           service.status().error=="Apple Speech stopped answering, and Whisper cannot take over. The caption model is missing or damaged. Reinstall WAM to restore it.",
@@ -242,7 +244,7 @@ int main(int argc,char**argv) {
    // Nor does a stuck service hold up a cancel, or the window that closes.
    stuck=4;thaw=false;
    wam::CaptionService service;
-   expect(service.start(request) && soon([&]{return blocked==1;}),"the service was not reached");
+   expect(service.start(request) && silent_now([&]{return blocked==1;}),"the service was not reached");
    service.cancel();later(wam::kCancelPatience+1s);
    expect(soon([&]{return service.finished();}) && service.status().cancelled(),"a cancel waits for a stuck service");
    stuck=0;thaw=true;
@@ -306,17 +308,17 @@ int main(int argc,char**argv) {
      shown=static_cast<int>(std::count_if(cues.begin(),cues.end(),[](const auto& cue){return cue.text=="Hallo.";}));complete=made.complete;
    };
    wam::CaptionService service;
-   expect(service.start(subtitles) && soon([&]{return silent->waiting==1;}),"the translator was not reached");
+   expect(service.start(subtitles) && silent_now([&]{return silent->waiting==1;}),"the translator was not reached");
    later(wam::kCaptionPatience-5s);
    expect(silent->asked==2 && service.running(),"a translation was given up too soon");
-   later(6s);expect(soon([&]{return silent->asked==3 && silent->waiting==1;}),"a silent translator is asked again");
+   later(6s);expect(silent_now([&]{return silent->asked==3 && silent->waiting==1;}),"a silent translator is asked again");
    later(wam::kCaptionPatience+1s);
    expect(soon([&]{return service.finished();}),"a silent translator holds the job for ever");
    expect(service.status().error=="The subtitles could not be translated: Apple Translation stopped answering. Please try again in a moment.","translation ends with: "+service.status().error);
    expect(shown==4 && !complete,"what was translated so far was shown: "+std::to_string(shown));
    // Silent once only, all is translated.
    silent->answers=1;silent->asked=0;
-   expect(service.start(subtitles) && soon([&]{return silent->waiting==1;}),"the next job does not start");
+   expect(service.start(subtitles) && silent_now([&]{return silent->waiting==1;}),"the next job does not start");
    silent->answers=100;later(wam::kCaptionPatience+1s);
    expect(soon([&]{return service.finished();}) && service.succeeded() && complete && shown==30,"a second answer is not taken");
  }
@@ -327,7 +329,7 @@ int main(int argc,char**argv) {
    slow_to_finish=true;thaw=false;
    auto service=std::make_unique<wam::CaptionService>();
    expect(run(*service,0).engine==wam::CaptionEngine::Apple && service->succeeded(),"a slow end is no matter for the captions");
-   std::thread time([&]{soon([&]{return blocked==1;});later(wam::kCancelPatience+1s);});
+   std::thread time([&]{silent_now([&]{return blocked==1;});later(wam::kCancelPatience+1s);});
    service.reset();
    time.join();
    expect(blocked==1 && sessions==1,"the session was not left behind");
