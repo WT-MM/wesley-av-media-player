@@ -33,6 +33,8 @@ namespace {
 
 constexpr double kScrubConvergenceToleranceSeconds = 0.050;
 constexpr int kScrubSeekTimeoutMs = 750;
+// From `eof-reached` to the last sound it was 0.5 s at most, at any speed.
+constexpr std::chrono::seconds kLongestTail{3};
 // Restore and startup-sync retries: three, at these delays.
 constexpr std::array<int, 3> kRetryDelaysMs{0, 16, 50};
 
@@ -1334,7 +1336,10 @@ MpvEngine::readLivePlaybackState() const {
       return std::nullopt;
     return std::max(0.0, *value);
   };
-  return LivePlaybackState{*paused, *idle, flagProperty("eof-reached"),
+  auto ended = flagProperty("eof-reached");
+  if (ended)
+    *ended = *ended && *paused; // See applyObservedEof.
+  return LivePlaybackState{*paused, *idle, ended,
                            nonnegative(doubleProperty("time-pos")),
                            nonnegative(doubleProperty("duration"))};
 }
@@ -2602,8 +2607,11 @@ void MpvEngine::drainMpvEvents() {
 }
 
 void MpvEngine::applyObservedPause(bool paused) {
-  if (acceptsPlaybackObservation())
-    host_.updatePause(paused);
+  if (!acceptsPlaybackObservation())
+    return;
+  host_.updatePause(paused);
+  if (paused && decoded_to_end_)
+    host_.updateEof(true);
 }
 
 void MpvEngine::applyObservedPosition(double position) {
@@ -2658,9 +2666,22 @@ void MpvEngine::applyObservedIdle(bool idle) {
     host_.updateIdle(idle);
 }
 
+// mpv's `eof-reached` says that all is decoded, which is up to half a second
+// before the last sound is heard. Then it pauses itself (keep-open): that is
+// the end. A person's pause before it ends nothing (PlayerController::pause).
 void MpvEngine::applyObservedEof(bool eof_reached) {
-  if (acceptsPlaybackObservation())
+  // Kept also when it is not let through: mpv says it only once.
+  const std::uint64_t observed = ++eof_observed_;
+  decoded_to_end_ = eof_reached;
+  if (acceptsPlaybackObservation() && (!eof_reached || host_.paused()))
     host_.updateEof(eof_reached);
+  if (!eof_reached)
+    return;
+  // Should mpv never pause itself. What is left is what its output holds.
+  QTimer::singleShot(kLongestTail, owner_, [this, observed] {
+    if (observed == eof_observed_ && acceptsPlaybackObservation())
+      host_.updateEof(true);
+  });
 }
 
 void MpvEngine::applyObservedVideoTrack(std::int64_t video_track_id) {

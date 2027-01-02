@@ -452,6 +452,46 @@ int main(int argc, char **argv) {
     expect(endsAfter(15, 19, 18, position) == 1, "a loop left behind does not hold the end");
   }
   {
+    // mpv says `eof-reached` once all is decoded, and pauses itself once all of
+    // it has been heard: only then may anything follow.
+    using Access = wam::qt::PlayerControllerTestAccess;
+    const auto near_the_end = [](const auto &then) {
+      wam::qt::PlayerController controller;
+      REQUIRE(Access::initializeEngine(controller));
+      processEventsUntil([] { return false; }, std::chrono::milliseconds(300)); // What it says of itself at first.
+      Access::seedCommittedMedia(controller, QUrl("wam-test://tail"), 910, Access::makeRendererReady(controller), 911, 1, 1, 0, true);
+      Access::setCachedTransportState(controller, 19.6, false, false, false);
+      controller.play();
+      int ended = 0;
+      QObject::connect(&controller, &wam::qt::PlayerController::endReached, [&] { ++ended; });
+      const auto ends = [&] { QCoreApplication::processEvents(); return ended; };
+      Access::observeEof(controller, true);
+      expect(ends() == 0 && controller.playing() && !Access::eof(controller), "the rest of the sound is still to be heard");
+      then(controller, ends);
+    };
+    near_the_end([](auto &controller, const auto &ends) {
+      Access::observePause(controller, true);
+      expect(ends() == 1 && Access::eof(controller), "mpv's own pause is the end");
+      // Starting over, until mpv is back at the start it still says both.
+      controller.play();
+      Access::observePause(controller, false);
+      Access::observeEof(controller, false);
+      expect(ends() == 1 && controller.playing() && !Access::eof(controller), "and playing again is not");
+    });
+    near_the_end([](auto &controller, const auto &ends) {
+      controller.pause();
+      Access::observePause(controller, true);
+      expect(ends() == 0 && controller.paused(), "nor is a pause of the person's");
+    });
+    near_the_end([](auto &, const auto &ends) {
+      expect(processEventsUntil([&] { return ends() == 1; }, std::chrono::seconds(10)), "an mpv that never pauses still ends");
+    });
+    near_the_end([](auto &controller, const auto &ends) {
+      Access::observeEof(controller, false);
+      expect(!processEventsUntil([&] { return ends() > 0; }, std::chrono::seconds(4)), "one that was sought back does not");
+    });
+  }
+  {
     // Every open starts as the file says, the open file's too; with the
     // preference on, as the file was last turned. It is filed either way, as
     // the volume and the speed are.

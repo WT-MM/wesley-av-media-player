@@ -819,6 +819,8 @@ private:
   std::uint64_t next_screenshot_reply_id_ = 0;
   // Tokens for queued recovery/startup retries and completions.
   std::uint64_t next_deferred_token_ = 0;
+  bool decoded_to_end_ = false;  // mpv's eof-reached, not yet the end
+  std::uint64_t eof_observed_ = 0;
   QTimer *scrub_timeout_timer_ = nullptr;
   std::optional<ScrubTimeoutKey> scrub_timeout_key_;
   std::shared_ptr<const ::wam::playback::mpv::MpvRuntime> runtime_;
