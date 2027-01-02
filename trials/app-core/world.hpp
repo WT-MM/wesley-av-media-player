@@ -51,6 +51,7 @@ class World {
     std::uint64_t number{0};
     Source source;
     Settings settings;
+    Device device;  // that it plays on
     Facts facts;
     double position{0};
     std::uint32_t entry{1};

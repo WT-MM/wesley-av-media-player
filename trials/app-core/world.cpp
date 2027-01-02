@@ -136,6 +136,7 @@ void World::take(const Effects& effects) {
         now->number = each.session;
         now->source = each.source;
         now->settings = each.settings;
+        now->device = each.settings.device;
         const bool native = film(each.source.name).native && !chance(10);
         now->facts.engine = native ? Engine::Native : Engine::Mpv;
         now->facts.live = now->facts.delays_audio = now->facts.deinterlaces = now->facts.repeats = !native;
@@ -148,6 +149,7 @@ void World::take(const Effects& effects) {
         if constexpr (std::is_same_v<E, effect::Apply>) {
           const auto wanted = now->settings.audio;
           now->settings = each.settings;
+          if (now->facts.live) now->device = each.settings.device;
           if (now->facts.live && wanted != each.settings.audio) {
             now->facts.audio = playable(each.settings.audio);
             say(kEngine, event::AudioIs{now->number, each.settings.audio, now->facts.audio});
@@ -244,6 +246,7 @@ void World::play(double seconds) {
 void World::takeOver() {
   if (!now || !now->up || now->facts.engine == Engine::Mpv) return;
   now->facts.engine = Engine::Mpv;
+  now->device = now->settings.device;
   now->facts.live = now->facts.delays_audio = now->facts.deinterlaces = now->facts.repeats = true;
   // What was asked and not answered is forgotten (E8).
   std::erase_if(lanes_[kEngine], [](const Event& event) {

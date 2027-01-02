@@ -81,7 +81,7 @@ void Core::note(const Event& event, const View& before) {
   const auto ours = [&](std::uint64_t session) { return told_ && told_->session == session; };
   std::visit([&]<class E>(const E& each) {
     if constexpr (std::is_same_v<E, event::Opened>) {
-      if (!ours(each.session) || (told_->opened && each.entry < told_->entry)) return;
+      if (!ours(each.session)) return;
       if (told_->entry < each.entry && told_->entry != 0) dragging_ = false;
       told_->opened = true;
       told_->facts = each.facts;

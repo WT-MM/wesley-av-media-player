@@ -24,6 +24,15 @@ TrackKey made(std::uint64_t id) { return {Origin::Made, id, ""}; }
 Memory nothing() { return {std::nullopt, textmemory::Unset{}, 0, std::nullopt, std::nullopt, std::nullopt, std::nullopt}; }
 Prefs plain() { return {AtEnd::Stop, true, 2, false, false, false, false, "", false}; }
 
+// An effect that should be there. A core that did not send it is wrong, and the
+// scene goes on with an empty one.
+template <class E> struct Found {
+  const E* found;
+  explicit operator bool() const { return found != nullptr; }
+  const E& operator*() const { static const E none{}; return found ? *found : none; }
+  const E* operator->() const { return &**this; }
+};
+
 struct Scene {
   Core core;
   bool today;
@@ -41,17 +50,18 @@ struct Scene {
     return core.view().file ? *core.view().file : none;
   }
   std::uint64_t session() const { return core.told() ? core.told()->session : 0; }
+  std::uint64_t seek() const { return core.told() ? core.told()->seek : 0; }
   const Settings& settings() {
     static const Settings none{};
     need(core.told().has_value(), "nothing was opened");
     return core.told() ? core.told()->settings : none;
   }
-  template <class E> const E* said() const { return core.said<E>(); }
-  template <class M> const M* told() const {
+  template <class E> Found<E> said() const { return {core.said<E>()}; }
+  template <class M> Found<M> told() const {
     for (const Effect& each : core.said())
       if (const auto* tell = std::get_if<effect::Tell>(&each.value))
-        if (const auto* found = std::get_if<M>(&tell->message.value)) return found;
-    return nullptr;
+        if (const auto* found = std::get_if<M>(&tell->message.value)) return {found};
+    return {nullptr};
   }
 
   void open(const std::string& name = kFilm, std::optional<Memory> memory = {}, double resume = 0, std::vector<std::string> text = {}) {
@@ -68,7 +78,7 @@ struct Scene {
     (*this)(event::Tracks{kFilm, true, std::move(audio), std::move(text), std::move(chapters)});
   }
   void at(double seconds, double left = 0) { (*this)(event::At{session(), seconds, left}); }
-  void done(double seconds) { (*this)(event::SeekDone{session(), core.told() ? core.told()->seek : 0, seconds}); }
+  void done(double seconds) { (*this)(event::SeekDone{session(), seek(), seconds}); }
   void ended() { (*this)(event::Ended{session()}); }
   // Plays a film of 100 s, at 30 s unless told otherwise.
   void play(double here = 30, bool live = false) {
@@ -100,7 +110,7 @@ struct Scene {
     need(said<effect::SaveMemory>(), "no memory is saved");
     return said<effect::SaveMemory>() ? said<effect::SaveMemory>()->memory : none;
   }
-  void text_is(std::optional<TrackKey> key) { need(file().text == key && (!core.told()->opened || settings().text == key), "other subtitles are shown, or not told to the engine"); }
+  void text_is(std::optional<TrackKey> key) { need(file().text == key && (!core.told() || !core.told()->opened || settings().text == key), "other subtitles are shown, or not told to the engine"); }
 };
 
 struct Example {
@@ -153,6 +163,8 @@ const std::vector<Example>& all() {
       {"15", "Play after the end with a loop goes to the loop", [](Scene& s) { s.play(); s(event::LoopRange{60, 100}); s.done(60); s(event::Pause{}); s.at(100); s(event::Play{}); s.sought(60); }},
       {"15", "Play while a seek waits does not seek", [](Scene& s) { s.play(); s(event::Pause{}); s(event::Seek{100}); s(event::Play{}); s.stays(); }},
       {"15", "Play at the end of a stream of unknown length", [](Scene& s) { s.open("http://x/live"); s.opened(0, true); s.at(500); s(event::Pause{}); s(event::Play{}); s.stays(); }},
+      {"15", "Play after the end of something of unknown length", [](Scene& s) { s.open("http://x/clip"); s.opened(0, true); s.at(50); s.ended(); s.need(s.file().ended, "it has not ended"); s(event::Play{}); s.sought(0); }},
+      {"15", "Play after the end, while it opens again", [](Scene& s) { s.play(); s.at(100); s.ended(); s(event::Device{{7, true, "dac"}}); s(event::Play{}); s.here(0); s.need(s.file().playing, "it does not play"); s.opened(); s.sought(0); }},
       {"16", "commands without a file do nothing", [](Scene& s) {
          for (const Event& each : std::vector<Event>{event::Play{}, event::Pause{}, event::Toggle{}, event::Seek{3}, event::Skip{5}, event::Step{1}, event::Drag{3}, event::DragEnd{3}, event::NextChapter{}, event::ChooseText{}, event::ToggleText{}, event::AddText{"/a.srt"}, event::TextDelay{1},
                                                      event::Turn{1}, event::LoopKey{}, event::LoopPoint{true, 3}, event::LoopRange{1, 2}, event::EditFrom{3}, event::EditSpeed{2}, event::Checkpoint{}, event::CancelJob{}}) { s(each); s.quiet(text(each) + " does something"); } }},
@@ -161,8 +173,8 @@ const std::vector<Example>& all() {
       {"17", "targets are brought into the file", [](Scene& s) { s.play(); s(event::Seek{400}); s.sought(100); s(event::Seek{-3}); s.sought(0); s(event::Seek{std::nan("")}); s.quiet("it goes to no number"); }},
       {"17", "only the newest seek's answer counts", [](Scene& s) { s.play(); s(event::Seek{70}); const auto first = s.said<effect::Seek>()->seek; s(event::Seek{80}); s(event::SeekDone{s.session(), first, 70}); s.here(80); s.at(70.1); s.here(80); s.done(79.9); s.here(79.9); s.at(80.2); s.here(80.2); }},
       {"18", "two quick skips add up", [](Scene& s) { s.play(); s(event::Skip{5}); s.sought(35); s(event::Skip{5}); s.sought(40); s(event::Skip{-60}); s.sought(0); }},
-      {"19", "a seek that fails", [](Scene& s) { s.play(); s(event::Seek{70}); s(event::SeekFailed{s.session(), s.core.told()->seek}); s.here(30); s.at(30.5); s.here(30.5); }},
-      {"19", "a seek that fails after one that did not", [](Scene& s) { s.play(); s(event::Seek{70}); const auto first = s.said<effect::Seek>()->seek; s(event::Seek{80}); s(event::SeekDone{s.session(), first, 70}); s(event::SeekFailed{s.session(), s.core.told()->seek}); s.here(70); }},
+      {"19", "a seek that fails", [](Scene& s) { s.play(); s(event::Seek{70}); s(event::SeekFailed{s.session(), s.seek()}); s.here(30); s.at(30.5); s.here(30.5); }},
+      {"19", "a seek that fails after one that did not", [](Scene& s) { s.play(); s(event::Seek{70}); const auto first = s.said<effect::Seek>()->seek; s(event::Seek{80}); s(event::SeekDone{s.session(), first, 70}); s(event::SeekFailed{s.session(), s.seek()}); s.here(70); }},
       {"21", "Step", [](Scene& s) { s.play(); s(event::Step{1}); s.need(!s.said<effect::Step>() && s.settings().paused && !s.file().playing, "a step while playing does not just pause"); s(event::Step{-1}); s.need(s.said<effect::Step>() && s.said<effect::Step>()->direction == -1, "no step"); s.here(30); s.done(29.96); s.here(29.96); }},
       {"21", "Step back from the end", [](Scene& s) { s.play(); s.at(100); s.ended(); s(event::Step{-1}); s.need(s.said<effect::Step>() && !s.file().ended, "no step, or still ended"); }},
       {"21", "Step takes the place of a seek", [](Scene& s) { s.play(); s(event::Pause{}); s(event::Seek{70}); const auto seek = s.said<effect::Seek>()->seek; s(event::Step{1}); s(event::SeekDone{s.session(), seek, 70}); s.here(70); s.done(70.04); s.here(70.04); }},
@@ -200,6 +212,7 @@ const std::vector<Example>& all() {
       {"33", "a remembered loop is told once", [](Scene& s) { auto memory = nothing(); memory.loop = Span{20, 40}; s.open(kFilm, memory); s.need(!s.told<message::Loop>(), "too early"); s.opened(); s.loop(LoopChange::Kept); s.between(20, 40); s.at(1); s.quiet("twice"); }},
       {"33", "a remembered loop behind the place where it opens", [](Scene& s) { auto memory = nothing(); memory.loop = Span{20, 40}; s.open(kFilm, memory, 60); s.opened(); s.need(!s.told<message::Loop>(), "it is not in it"); s.stays(); s(event::Seek{10}); s.need(!s.told<message::Loop>(), "too early"); s.done(10); s.loop(LoopChange::Kept); }, "ResumeOpens", [](Scene&) {}},
       {"33", "a remembered loop that is changed first", [](Scene& s) { auto memory = nothing(); memory.loop = Span{20, 40}; s.open(kFilm, memory); s(event::ClearLoop{}); s.opened(); s.need(!s.told<message::Loop>(), "it tells of a loop that is gone"); }},
+      {"33", "a remembered loop that is replaced first", [](Scene& s) { auto memory = nothing(); memory.loop = Span{20, 40}; s.open(kFilm, memory); s(event::LoopRange{0, 50}); s.loop(LoopChange::Set); s.opened(); s.need(!s.told<message::Loop>(), "it tells of a loop that is new"); }},
 
       // --- Levels
       {"34", "volume and rate", [](Scene& s) { s.play(); s(event::Mute{true}); s.need(s.settings().muted, "not muted"); s(event::Volume{0.5}); s.need(!s.settings().muted && s.settings().volume == 0.5, "Volume does not unmute"); s(event::Volume{9}); s.need(s.core.view().volume == 2, "beyond the maximum"); s(event::Rate{9}); s.need(s.settings().rate == 4, "beyond 4"); s(event::Rate{1.1}); s.need(s.settings().rate == 1.09375, "not the nearest 1/64"); s.open("/v/b.mkv"); s.need(s.settings().volume == 2 && s.settings().rate == 1.09375, "they do not stay"); }},
@@ -273,18 +286,18 @@ const std::vector<Example>& all() {
          s(event::EditFormat{Format::Gif}); s.need(!s.file().obstacle, "a GIF is small"); s(event::EditFrom{100}); s.need(s.file().obstacle == Why(why::EmptySelection{}), "nothing is selected"); }},
 
       // --- Jobs
-      {"60", "one job at a time", [](Scene& s) { s(event::AskExport{}); s.refused(why::NoFile{}); s.play(); s(event::AskExport{}); s.need(s.said<effect::AskWhere>() && !s.said<effect::AskWhere>()->captions && s.core.view().asking, "not asked where"); s(event::ExportTo{"/o/x.mp4"}); s.need(s.said<effect::StartExport>() && s.core.view().job == JobKind::Export && !s.core.view().asking, "not started"); const auto job = s.said<effect::StartExport>()->job; s(event::AskCaptions{}); s.refused(why::Busy{}); s(event::CancelJob{}); s.need(s.said<effect::CancelJob>() && s.said<effect::CancelJob>()->job == job, "not cancelled"); s(event::JobEnded{job, jobend::Cancelled{}}); s.need(!s.core.view().job && s.told<message::JobEnded>() && s.told<message::JobEnded>()->here, "not over"); }},
+      {"60", "one job at a time", [](Scene& s) { s(event::AskExport{}); s.refused(why::NoFile{}); s.play(); s(event::AskExport{}); s.need(s.said<effect::AskWhere>() && !s.said<effect::AskWhere>()->captions && s.core.view().asking, "not asked where"); s(event::ExportTo{"/o/x.mp4"}); s.need(s.said<effect::StartExport>() && s.core.view().job == JobKind::Export && !s.core.view().asking, "not started"); const auto job = s.said<effect::StartExport>()->job; s(event::AskCaptions{}); s.refused(why::Busy{}); s(event::AskExport{}); s.refused(why::Busy{}); s(event::CancelJob{}); s.need(s.said<effect::CancelJob>() && s.said<effect::CancelJob>()->job == job, "not cancelled"); s(event::JobEnded{job, jobend::Cancelled{}}); s.need(!s.core.view().job && s.told<message::JobEnded>() && s.told<message::JobEnded>()->here, "not over"); }},
       {"60", "an export with an obstacle", [](Scene& s) { s.play(); s(event::EditFrom{100}); s(event::AskExport{}); s.refused(why::EmptySelection{}); }},
-      {"61", "what is exported is what was asked", [](Scene& s) { s.play(); s(event::EditFrom{10}); s(event::Turn{1}); s(event::AskExport{}); s(event::EditFrom{20}); s.open("/v/b.mkv"); s(event::ExportTo{"/o/x.mp4"}); const auto* start = s.said<effect::StartExport>(); s.need(start && start->order.source.name == kFilm && start->order.from == 10 && start->order.to == 100 && start->order.picture.turns == 1, "it is something else"); s(event::ExportTo{"/o/y.mp4"}); s.quiet("twice"); }},
+      {"61", "what is exported is what was asked", [](Scene& s) { s.play(); s(event::EditFrom{10}); s(event::Turn{1}); s(event::AskExport{}); s(event::EditFrom{20}); s.open("/v/b.mkv"); s(event::ExportTo{"/o/x.mp4"}); const auto start = s.said<effect::StartExport>(); s.need(start && start->order.source.name == kFilm && start->order.from == 10 && start->order.to == 100 && start->order.picture.turns == 1, "it is something else"); s(event::ExportTo{"/o/y.mp4"}); s.quiet("twice"); }},
       {"61", "a panel that is closed", [](Scene& s) { s.play(); s(event::AskExport{}); s(event::AskedNowhere{}); s(event::ExportTo{"/o/x.mp4"}); s.quiet("it starts"); }},
-      {"62", "captions appear", [](Scene& s) { s.play(); s(event::AskCaptions{}); s(event::CaptionsTo{"/o/c.srt"}); const auto* start = s.said<effect::StartCaptions>(); s.need(start && !start->translated && start->order.language == "fr", "not started"); if (!start) return; const auto job = start->job, track = start->track; s(event::MadeTrack{job, track, "", "fr", false}); s.text_is(made(track)); s(event::ChooseText{}); s(event::MadeTrack{job, track, "/o/c.srt", "fr", true}); s.text_is(std::nullopt); s(event::ChooseText{made(track)}); s.need(s.saved().text == TextMemory(textmemory::Beside{"/o/c.srt"}), "not stored as its file"); }},
+      {"62", "captions appear", [](Scene& s) { s.play(); s(event::AskCaptions{}); s(event::CaptionsTo{"/o/c.srt"}); const auto start = s.said<effect::StartCaptions>(); s.need(start && !start->translated && start->order.language == "fr", "not started"); const auto job = start->job, track = start->track; s(event::MadeTrack{job, track, "", "fr", false}); s.text_is(made(track)); s(event::ChooseText{}); s(event::MadeTrack{job, track, "/o/c.srt", "fr", true}); s.text_is(std::nullopt); s(event::ChooseText{made(track)}); s.need(s.saved().text == TextMemory(textmemory::Beside{"/o/c.srt"}), "not stored as its file"); }},
       {"62", "a choice since the job began wins", [](Scene& s) { s.play(); s(event::AskCaptions{}); s(event::CaptionsTo{"/o/c.srt"}); const auto start = *s.said<effect::StartCaptions>(); s(event::ChooseText{file(23)}); s(event::MadeTrack{start.job, start.track, "", "fr", false}); s.text_is(file(23)); s.need(s.file().text_tracks.size() == 4, "not listed"); }},
-      {"63", "translating", [](Scene& s) { s.play(); s(event::Translate{"de"}); s.refused(why::NoTranslator{}); s.prefs([](Prefs& p) { p.translates = true; }); s(event::Translate{"de"}); s.refused(why::NoText{}); s(event::ChooseText{file(23)}); s.need(!s.file().translate_obstacle, "an obstacle is shown"); s(event::Translate{"de"}); const auto* start = s.said<effect::StartTranslation>(); s.need(start && start->order.text == file(23) && start->order.place == 1 && start->order.to == "de", "not started"); if (!start) return; const auto job = start->job, track = start->track; s(event::MadeTrack{job, track, "", "de", true}); s.text_is(made(track)); s(event::TextDelay{1}); s.need(s.saved().text == TextMemory(textmemory::File{{23, 1}}), "not stored as what it was made from"); s(event::JobEnded{job, jobend::Done{""}}); s(event::ChooseText{file(23)}); s(event::Translate{"de"}); s.need(!s.said<effect::StartTranslation>(), "it translates again"); s.text_is(made(track)); }},
+      {"63", "translating", [](Scene& s) { s.play(); s(event::Translate{"de"}); s.refused(why::NoTranslator{}); s.prefs([](Prefs& p) { p.translates = true; }); s(event::Translate{"de"}); s.refused(why::NoText{}); s(event::ChooseText{file(23)}); s.need(!s.file().translate_obstacle, "an obstacle is shown"); s(event::Translate{"de"}); const auto start = s.said<effect::StartTranslation>(); s.need(start && start->order.text == file(23) && start->order.place == 1 && start->order.to == "de", "not started"); const auto job = start->job, track = start->track; s(event::MadeTrack{job, track, "", "de", true}); s.text_is(made(track)); s(event::TextDelay{1}); s.need(s.saved().text == TextMemory(textmemory::File{{23, 1}}), "not stored as what it was made from"); s(event::JobEnded{job, jobend::Done{""}}); s(event::ChooseText{file(23)}); s(event::Translate{"de"}); s.need(!s.said<effect::StartTranslation>(), "it translates again"); s.text_is(made(track)); }},
       {"63", "what cannot be translated", [](Scene& s) { s.prefs([](Prefs& p) { p.translates = true; }); s.open(); s.opened(); auto picture = own(20, true); picture.bitmap = true; s.tracks({}, {picture, own(23, false, false, 1, "de")}); s(event::Translate{"de"}); s.refused(why::Bitmap{}); s(event::ChooseText{file(23)}); s(event::Translate{"de"}); s.refused(why::SameLanguage{}); s(event::SawCaptions{s.session()}); s(event::ChooseText{TrackKey{Origin::Captions, 0, ""}}); s(event::Translate{"de"}); s.refused(why::LiveCaptions{}); }},
       {"64", "a translation that fails", [](Scene& s) { s.prefs([](Prefs& p) { p.translates = true; }); s.play(); s(event::ChooseText{file(23)}); s(event::Translate{"de"}); const auto start = *s.said<effect::StartTranslation>(); s(event::MadeTrack{start.job, start.track, "", "de", false}); s.text_is(made(start.track)); s(event::JobEnded{start.job, jobend::Failed{"no"}}); s.text_is(file(23)); s.need(s.file().text_tracks.size() == 3 && s.told<message::JobEnded>(), "the track stays"); }},
       {"65", "another file ends a translation, and no export", [](Scene& s) { s.prefs([](Prefs& p) { p.translates = true; }); s.play(); s(event::ChooseText{file(23)}); s(event::Translate{"de"}); const auto job = s.said<effect::StartTranslation>()->job; s.open("/v/b.mkv"); s.need(s.said<effect::CancelJob>() && s.said<effect::CancelJob>()->job == job, "it goes on"); s(event::JobEnded{job, jobend::Cancelled{}}); s.opened(); s(event::AskExport{}); s(event::ExportTo{"/o/x.mp4"}); s.open(); s.need(!s.said<effect::CancelJob>() && s.core.view().job == JobKind::Export, "the export ends"); }},
       {"65", "captions of a file that was left", [](Scene& s) { s.play(); s(event::AskCaptions{}); s(event::CaptionsTo{"/o/c.srt"}); const auto start = *s.said<effect::StartCaptions>(); s.open("/v/b.mkv"); s.need(!s.said<effect::CancelJob>(), "the job ends"); s(event::MadeTrack{start.job, start.track, "", "fr", false}); s.need(s.file().text_tracks.empty(), "listed for another file"); s.open(); s(event::MadeTrack{start.job, start.track, "", "fr", false}); s.need(s.file().text_tracks.size() == 1, "not listed when it comes back"); }},
-      {"66", "the language that is spoken", [](Scene& s) { s.play(30, true); s.need(s.file().caption_language == "fr", "not the track's"); s(event::CaptionLanguage{"es"}); s.need(s.file().caption_language == "es", "not the chosen one"); s(event::ChooseAudio{3}); s(event::AudioIs{s.session(), 3, 3}); s.need(s.file().caption_language == "de", "chosen for another track"); s(event::AskCaptions{}); s(event::CaptionsTo{"/o/c.srt"}); const auto* start = s.said<effect::StartCaptions>(); s.need(start && start->order.language == "de" && start->order.audio == 1, "another language or track is ordered"); if (start) s(event::JobHeard{start->job, "nl"}); s.need(s.file().heard_language == "nl", "not shown"); }},
+      {"66", "the language that is spoken", [](Scene& s) { s.play(30, true); s.need(s.file().caption_language == "fr", "not the track's"); s(event::CaptionLanguage{"es"}); s.need(s.file().caption_language == "es", "not the chosen one"); s(event::ChooseAudio{3}); s(event::AudioIs{s.session(), 3, 3}); s.need(s.file().caption_language == "de", "chosen for another track"); s(event::AskCaptions{}); s(event::CaptionsTo{"/o/c.srt"}); const auto start = s.said<effect::StartCaptions>(); s.need(start && start->order.language == "de" && start->order.audio == 1, "another language or track is ordered"); if (start) s(event::JobHeard{start->job, "nl"}); s.need(s.file().heard_language == "nl", "not shown"); }},
       {"67", "questions, once", [](Scene& s) { s.play(); s(event::AskCaptions{}); s(event::CaptionsTo{"/o/c.srt"}); const auto job = s.said<effect::StartCaptions>()->job; s(event::JobAsks{job, Question::Engine}); s.need(s.said<effect::Ask>() && s.said<effect::Ask>()->job == job, "not asked"); s(event::JobAsks{job, Question::Engine}); s.quiet("asked twice"); s(event::JobAsks{job + 90, Question::LanguagePack}); s.quiet("another job asks"); s(event::JobEnded{job + 90, jobend::Done{""}}); s.quiet("another job ends"); s.need(s.core.view().job.has_value(), "another job ended this one"); }},
   };
   return examples;

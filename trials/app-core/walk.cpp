@@ -235,7 +235,7 @@ struct Run {
     need(file.phase == Phase::Ready, "5: still opening at rest");
     need(engine.source == file.source, "1: the engine plays another file");
     need(engine.settings == core.told()->settings, "the harness lost track");
-    need(engine.settings.device == person.device || engine.facts.live, "6: plays on a device that was not chosen last");
+    need(engine.device == person.device, "6: plays on a device that was not chosen last");
     if (!core.dragging()) {
       need(std::abs(file.position - engine.position) < 1e-9, "20: here is not where the engine is, at rest");
       need(engine.settings.paused == !(file.playing || file.ended) || file.ended, "13: playing and the engine disagree, at rest");
