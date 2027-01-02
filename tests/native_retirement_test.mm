@@ -48,13 +48,15 @@ int main() {
     std::atomic<bool> waiting{false}, drained{false};
     std::thread exitWaiter([&] {
       waiting.store(true, std::memory_order_release);
-      NativeRetirement::drainForProcessExit();
+      expect(NativeRetirement::drainForProcessExit(std::chrono::minutes(1)), "the exit wait ends with the graph");
       expect(probe->destroyed.load(std::memory_order_acquire),
              "exit barrier observes actual graph destruction");
       drained.store(true, std::memory_order_release);
     });
     while (!waiting.load(std::memory_order_acquire)) std::this_thread::yield();
     expect(!drained.load(std::memory_order_acquire), "exit waits for blocked graph");
+    expect(!NativeRetirement::drainForProcessExit(std::chrono::milliseconds(50)),
+           "the exit wait ends without a graph that never does");
     probe->release.store(true, std::memory_order_release);
     exitWaiter.join();
     expect(drained && !probe->completed,

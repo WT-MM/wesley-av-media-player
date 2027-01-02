@@ -55,8 +55,11 @@
 #include <QStringList>
 
 #include <algorithm>
+#include <chrono>
 #include <clocale>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <string>
@@ -244,6 +247,12 @@ int verifyRuntime() {
 }
 
 } // namespace
+
+#if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
+// How long quitting waits for videos that are still closing. Eight of them, three
+// in 4K, took 0.2 s on a quiet Mac and 0.6 s at a load of 200.
+constexpr std::chrono::seconds kLongestClose{2};
+#endif
 
 static int runApplication(int argc, char *argv[]) {
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK) && defined(WAM_NATIVE_BENCHMARK_TELEMETRY)
@@ -531,10 +540,19 @@ static int runApplication(int argc, char *argv[]) {
   }
 
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
-  wam::macos::NativeEmbeddingSupport::drainRetirementsForProcessExit();
+  const bool closed =
+      wam::macos::NativeEmbeddingSupport::drainRetirementsForProcessExit(kLongestClose);
   // The event loop and QML surface are gone, so no later production callsite
   // can append a playback fact after this terminal stream commit.
   (void)wam::qt::NativeBenchmarkTelemetry::instance().finish();
+  if (!closed) {
+    // A session waits for a read or a decoder that may never answer, on a
+    // network drive that is gone for example. All is saved by now, and
+    // destructors would take away what its threads still use.
+    std::fputs("WAM: a video was still closing when WAM stopped waiting\n", stderr);
+    wam::qt::finishMacosVideoServices();
+    std::_Exit(exit_code);
+  }
 #endif
   return exit_code;
 }

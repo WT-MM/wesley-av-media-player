@@ -10,8 +10,8 @@
 #include "media/avcodec/decode_worker.hpp"
 #endif
 namespace wam::macos {
-void NativeEmbeddingSupport::drainRetirementsForProcessExit() noexcept {
-  NativeRetirement::drainForProcessExit();
+bool NativeEmbeddingSupport::drainRetirementsForProcessExit(std::chrono::milliseconds limit) noexcept {
+  return NativeRetirement::drainForProcessExit(limit);
 }
 void NativeEmbeddingSupport::setTestNoVideoHardware(bool value) noexcept { setNativeVideoHardwareDisabledForTesting(value); }
 void NativeEmbeddingSupport::setTestPredatesMacOS14(bool value) noexcept { nativeLayerPredatesMacOS14ForTesting.store(value); }

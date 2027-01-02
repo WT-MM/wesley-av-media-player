@@ -2,6 +2,7 @@
 #include "native_concurrency_limits.hpp"
 #include "media/native_display_geometry.hpp"
 
+#include <chrono>
 #include <cstdint>
 
 namespace wam::macos {
@@ -15,7 +16,8 @@ struct NativeEmbeddingSupport {
   static SoftwareWorkers softwareWorkers() noexcept;
   // Terminal host barrier, after every playback/window owner is destroyed.
   // Ordinary closes remain asynchronous; this does not pump the main queue.
-  static void drainRetirementsForProcessExit() noexcept;
+  // False if one is still closing after `limit`: then only _Exit is safe.
+  [[nodiscard]] static bool drainRetirementsForProcessExit(std::chrono::milliseconds limit) noexcept;
   static bool testMuted() noexcept;
   static bool supportsAv1() noexcept;
   static bool supportsVp9() noexcept;

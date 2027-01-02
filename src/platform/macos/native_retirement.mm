@@ -4,6 +4,7 @@
 #include <dispatch/dispatch.h>
 #include <array>
 #include <cassert>
+#include <thread>
 
 namespace wam::macos {
 namespace {
@@ -26,11 +27,14 @@ std::shared_ptr<NativeRetirement> NativeRetirement::reserve() noexcept {
   }
   return {};
 }
-void NativeRetirement::drainForProcessExit() noexcept {
-  for (unsigned pending = pendingDestructions.load(std::memory_order_acquire);
-       pending != 0; pending = pendingDestructions.load(std::memory_order_acquire)) {
-    pendingDestructions.wait(pending, std::memory_order_acquire);
+bool NativeRetirement::drainForProcessExit(std::chrono::milliseconds limit) noexcept {
+  // atomic::wait knows no limit.
+  const auto deadline = std::chrono::steady_clock::now() + limit;
+  while (pendingDestructions.load(std::memory_order_acquire) != 0) {
+    if (std::chrono::steady_clock::now() >= deadline) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
+  return true;
 }
 #if defined(WAM_NATIVE_TEST_SEAMS)
 void NativeRetirement::setTestPaused(bool paused) noexcept {
@@ -63,7 +67,6 @@ void NativeRetirement::retire(std::shared_ptr<void> graph,
     }
     retained->phase_.store(Phase::Complete, std::memory_order_release);
     pendingDestructions.fetch_sub(1, std::memory_order_release);
-    pendingDestructions.notify_all();
     dispatch_async(dispatch_get_main_queue(), ^{
       if (completion) completion(lifetime);
     });

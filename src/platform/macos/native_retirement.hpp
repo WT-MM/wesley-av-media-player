@@ -3,6 +3,7 @@
 #include "native_test_seams.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 
@@ -16,7 +17,9 @@ public:
   static unsigned charged() noexcept;
   // Process-exit barrier: call only after all owners have retired their graphs.
   // Normal window close remains asynchronous. No main-queue callback is needed.
-  static void drainForProcessExit() noexcept;
+  // False if a graph is still there after `limit`: it waits for a read or a
+  // decoder that may never answer, and its threads run on.
+  [[nodiscard]] static bool drainForProcessExit(std::chrono::milliseconds limit) noexcept;
 #if defined(WAM_NATIVE_TEST_SEAMS)
   // Holds every retirement worker before it destroys its graph, so a test can
   // observe a window whose teardown has not finished.
