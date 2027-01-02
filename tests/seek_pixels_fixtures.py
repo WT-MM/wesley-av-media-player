@@ -29,6 +29,10 @@ for name, kinds in {'h264-open': ('mkv', 'ts', 'flv'), 'hevc-cra': ('mkv', 'ts')
     for kind in kinds:
         make(f'{name}.{kind}', '-i', str(root / f'{name}.mp4'), '-c', 'copy')
 
+# As broadcast: parameter sets before every recovery point, so that a transport
+# stream can be started at each, and no IDR picture after the first.
+make('h264-broadcast.ts', *SOURCE, *X264, f'{GOP}:bframes=3:ref=4:open-gop=1:repeat-headers=1')
+
 # No encoder writes BLA pictures. They are what a splice makes of CRA pictures,
 # with the same slice header, so only the unit type changes. Without B pictures
 # there are no leading ones, which a splice leaves without their references.
