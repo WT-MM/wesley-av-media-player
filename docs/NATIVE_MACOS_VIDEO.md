@@ -38,6 +38,26 @@ and is unavailable elsewhere.
   `AVSampleBufferDisplayLayer` composited by the WindowServer with no
   in-process render pass.
 
+## Damaged files
+
+A short damage is a short still with the sound going on, or a short silence. A
+file that is damaged throughout plays in mpv, as one that the native route cannot
+play does. Nothing is said on screen.
+
+- A picture that the decoder refuses is dropped, and so are those up to the next
+  key frame. The last good one stays. Missing sound, or a packet that cannot be
+  decoded, is a silence of the same length.
+- `src/media/damage.hpp` says how much of that there may be, and why: three
+  seconds, of which what plays gives back a tenth of its length. Picture and
+  sound have a credit each, and every seek starts with a full one.
+- mpv takes over at once if a file never gave a good picture or sound, if a clock
+  steps back, and for every error that is not damage.
+- A transport stream knows from its counters what was lost. It leaves out a broken
+  picture that nothing refers to, and tells the decoder when one is missing that
+  others need, which H.264 would not notice. Matroska goes on at the next Cluster.
+- The log says at the end what was missing (`WAM: damaged pictures=`, `WAM:
+  damaged sound_ms=`) and why mpv took over (`WAM: native failure`).
+
 ## The interface above the video
 
 Qt Quick draws WAM's interface with the CPU (its software renderer, chosen in
@@ -65,10 +85,14 @@ GPU, and only the rectangles that change are drawn again.
 
 mpv still renders with OpenGL, into IOSurfaces that a layer of its own shows
 (`src/qt/macos/mpv_surface.mm`), so that memory is used only while mpv plays. The
-layer sits where the native route's display layer does.
+layer sits where the native route's display layer does. mpv hands a picture over
+up to 50 ms before it is due and would wait for that time on the GUI thread, so
+WAM takes the picture at once (`MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME` is 0) and
+shows it with a timer.
 
 Redraws are paced by `src/qt/macos/frame_pacer.mm`, whose display link runs only
 while something moves. Qt's own runs for as long as a window can be seen.
+
 
 ## Tests
 

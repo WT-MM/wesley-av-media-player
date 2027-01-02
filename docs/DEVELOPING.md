@@ -76,6 +76,9 @@ decode), `fixtures-local` (media supplied at configure time) and `avcodec` (the
 default-off libavcodec stage). Exclude what a machine cannot provide, for
 example `ctest --test-dir build -LE 'gui|gpu'` on a headless runner.
 
+A few long tests take each kind of case once. `WAM_TEST_FULL=1 ctest ...` takes
+every case; run that before a release.
+
 The development app is `build/WAM.app`. Build the local caption runtime, install
 Qt into a staging app, then add WAM's media dependencies:
 

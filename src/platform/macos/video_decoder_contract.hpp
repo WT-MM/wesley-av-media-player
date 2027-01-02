@@ -103,12 +103,20 @@ public:
 //   set.
 // - Every Rejected submission and Failed drain carries a diagnostic, and the
 //   first one is also latched for takeLastError(), which hands it over once.
+// - A picture that the decoder refuses as damaged is no failure: it and those
+//   up to the next key frame are Accepted and dropped. Only when
+//   media::PictureDamage says that the film should be left does the decoder
+//   fail as above.
 // - beginEndOfStream() never drains a presentation frame and is idempotent:
 //   once begun, repeated calls report the current progress without starting
 //   the lifecycle again.
 // - retire() is idempotent for its first valid (retired, invalidation) pair;
 //   a different pair is StaleGeneration. Once retired, flush() and close()
 //   are inert.
+// Why a decoder gives up a film that media::PictureDamage says should be left.
+inline constexpr const char* kTooMuchDamage{
+    "too much of the picture is damaged for this player"};
+
 // Selects the decoded-surface contract requested from CoreVideo.
 //
 // DisplayLayer (playback) hands the decoded surface straight to a CoreAnimation
@@ -216,6 +224,10 @@ struct VideoDecoderStats {
   std::uint64_t directSampleBufferBytes{0};
   std::uint64_t deliveredFrames{0};
   std::uint64_t droppedFrames{0};
+  // Left out because of damage to the file, and how long the picture stood
+  // still for it (media/damage.hpp). Kept across generations.
+  std::uint64_t damagedFrames{0};
+  double stillSeconds{0};
   // VideoToolbox sessions made since construction.
   std::uint64_t sessionsCreated{0};
   // Submitted as never shown: decoded, and no surface was asked for or kept.

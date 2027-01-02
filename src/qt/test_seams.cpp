@@ -1180,7 +1180,9 @@ constexpr Verb kVerbs[] = {
            ++texts;
            const QFont font = item->property("font").value<QFont>();
            if (!item->property("thickening").isValid() && !text.contains(QLatin1StringView("font-weight:")) &&
-               font.family().startsWith(QLatin1StringView(".AppleSystemUIFont")) && !font.isVariableAxisSet(QFont::Tag("wght")))
+               font.family().startsWith(QLatin1StringView(".AppleSystemUIFont")) &&
+               (!font.isVariableAxisSet(QFont::Tag("wght")) ||
+                (font.bold() && font.variableAxisValue(QFont::Tag("wght")) < QFont::Bold)))
              plain.append(window->title() + QLatin1StringView(": ") + text.left(60));
          }
        Report(QLatin1StringView("FONTS")).add("texts", texts)

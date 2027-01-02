@@ -113,6 +113,15 @@ private:
 public:
   explicit VideoDecodeLane(VideoDecoderOptions options = {})
       : options_(options), videoToolbox_(options) {}
+  // What the numbers in media::DamageCredit can be tuned by.
+  ~VideoDecodeLane() {
+    const VideoDecoderStats last = stats();
+    if (last.damagedFrames != 0) {
+      std::fprintf(stderr, "WAM: damaged pictures=%llu stills_ms=%.0f\n",
+                   static_cast<unsigned long long>(last.damagedFrames),
+                   last.stillSeconds * 1000);
+    }
+  }
 
   VideoDecodeLane(const VideoDecodeLane &) = delete;
   VideoDecodeLane &operator=(const VideoDecodeLane &) = delete;
@@ -202,13 +211,15 @@ public:
 
   [[nodiscard]] VideoDecodeSubmitResult
   submitCMSampleBuffer(CMSampleBufferRef sample, std::uint64_t generation,
-                       std::string *error, bool neverShown = false) {
+                       std::string *error, bool neverShown = false,
+                       bool referenceMissing = false) {
     return with([&](auto &decoder) {
       // The software decoders output every picture; the consumer retires it.
+      // They also make do with what they have when a reference is missing.
       if constexpr (requires {
-                      decoder.submitCMSampleBuffer(sample, generation, error, neverShown);
+                      decoder.submitCMSampleBuffer(sample, generation, error, neverShown, referenceMissing);
                     }) {
-        return decoder.submitCMSampleBuffer(sample, generation, error, neverShown);
+        return decoder.submitCMSampleBuffer(sample, generation, error, neverShown, referenceMissing);
       } else {
         return decoder.submitCMSampleBuffer(sample, generation, error);
       }

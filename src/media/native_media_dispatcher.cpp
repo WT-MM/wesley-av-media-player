@@ -306,8 +306,10 @@ enum class OpenConfigureVerdict : std::uint8_t {
       *presentationAgainstDuration == MediaTimeOrder::Greater) {
     return refuse("audio presentation start is after the source duration");
   }
+  // With silence stated after the sound, a seek may land in it.
   if (!presentationAgainstAudioDuration ||
-      *presentationAgainstAudioDuration == MediaTimeOrder::Greater) {
+      (*presentationAgainstAudioDuration == MediaTimeOrder::Greater &&
+       !audioWindow.presentationEnd.valid())) {
     return refuse("audio presentation start is after the audio track duration");
   }
   // A window that begins at or before the movie time the audio media
@@ -376,6 +378,9 @@ MediaTime presentableSeekCeiling(
     if (!track || !track->duration.valid() || track->duration.value <= 0) continue;
     auto end = track->duration;
     if (track->audio) {
+      // After a sound that ends first, silence goes on to the end of the picture.
+      if (descriptor.selectedVideo &&
+          compareMediaTime(end,ceiling) == MediaTimeOrder::Less) end = ceiling;
       const double rate = track->audio->sampleRate;
       if (rate > 0 && rate <= INT32_MAX && rate == std::floor(rate)) {
         // Accurate seeks round UP to an audio frame. Keep that frame strictly
@@ -1365,7 +1370,7 @@ NativeMediaDispatcherStep NativeMediaDispatcher::routePending() noexcept {
   }
 
   if (auto* sample = std::get_if<MediaSample>(&*pending_)) {
-    if (sample->generation != stats_.generation || sample->discontinuity ||
+    if (sample->generation != stats_.generation ||
         !validateMediaSample(*sample, *descriptor_, limits_, nullptr)) {
       return failStep(NativeMediaDispatcherFailure::InvalidSample);
     }

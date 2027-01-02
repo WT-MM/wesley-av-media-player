@@ -1156,7 +1156,8 @@ struct LibavformatMediaSource::Impl final
     decodeStart=preceding(*context->index,target);
     if(mode==MediaSeekMode::KeyFrame && compareMediaTime(decodeStart,target)!=MediaTimeOrder::Greater)target=decodeStart;
     audioDecodeStart=context->audioOrigin;audioStartsAtOrigin=true;
-    if(context->audioStream && !seekAudio(error))return false;
+    if(windowAfterSound())audioLane.end();
+    else if(context->audioStream && !seekAudio(error))return false;
     if(!context->audioOnly && !reader->cursor.seek(context->selectedStream,decodeStart,error))return false;
     known.reset();
     if(context->audioOnly)return stage(true,true,&error) && stage(false,true,&error) && stateWindow(error);
@@ -1172,7 +1173,7 @@ struct LibavformatMediaSource::Impl final
       if(!track->video || !packet.key || compareMediaTime(packet.pts,decodeStart)!=MediaTimeOrder::Equal)continue;
       if(!normalize(packet,error))return false;
       videoPending=packet;
-      return stage(true,true,&error) && stage(false,true,&error) && stateWindow(error);
+      return stageAdmissionHeads(&error) && stateWindow(error);
     }
     error="LibavformatInterleaveLimit";return false;
   }
@@ -1183,8 +1184,8 @@ struct LibavformatMediaSource::Impl final
     const auto start=timelineWindowDecodeStart(decodeStart,target,context->index->raps.front());
     if(!start) {error="LibavformatDecodeStartOutsideWindow";return false;}
     windowStart=*start;
-    audioWindow={};
-    if(!context->audioStream)return true;
+    audioWindow=windowAfterSound().value_or(MediaAudioGenerationWindow{});
+    if(!context->audioStream || audioWindow.decodeStart.valid())return true;
     const auto presentationStart=audioFrameAtOrAfter(
         compareMediaTime(target,context->audioMediaStart)==MediaTimeOrder::Less ? context->audioMediaStart : target,
         context->audioOrigin.timescale);

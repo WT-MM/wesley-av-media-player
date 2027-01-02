@@ -1,6 +1,7 @@
 #include "platform/macos/mpegts_media_source.hpp"
 
 #if defined(WAM_ENABLE_AVFORMAT_STAGE) || defined(WAM_ENABLE_AVCODEC_STAGE)
+#include "media/damage.hpp"
 #include "media/avcodec/aac_sbr_probe.hpp"
 #define WAM_INSTALL_AAC_SBR_DETECTOR() ::wam::media::avcodec::installAacSbrDetector()
 #else
@@ -17,6 +18,7 @@
 
 #import <CoreMedia/CoreMedia.h>
 
+#include <cmath>
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -106,6 +108,13 @@ struct MpegTsMediaSource::Impl final
   // the audio timeline, and it never rounds after the seed. Empty until the
   // first audio unit anchors it.
   std::optional<std::int64_t> audioNextFrame;
+  // Sound was dropped since the unit before, and only a PES with a time says
+  // where the next one belongs.
+  bool audioLost{false};
+  // The units that were gathered come later than audioNextFrame said.
+  bool audioGap{false};
+  // PES packets in a row that nothing could be made of.
+  unsigned audioDropped{0};
 
   [[nodiscard]] std::int64_t audioAnchorShiftFrames() const noexcept {
     return media::unstatedDecoderLeadInShiftFrames(
@@ -133,116 +142,20 @@ struct MpegTsMediaSource::Impl final
   // are published from the ordinal. 13818-1 2.4.3.7 says which unit that is:
   // the FIRST one COMMENCING in the PES, which is not the first one completed
   // in it when the PES opens with the rest of a carried frame.
+  //
+  // A PES that does not divide into access units is damaged. It is dropped from
+  // the break on, and the ordinal goes on, by whole access units, where the next
+  // good one says.
   [[nodiscard]] bool gatherAudio(const MpegTsCompressedSample& first,
                                  MediaTime& presentation,
                                  std::span<const std::byte>& units,
                                  std::string* error) {
-    const bool adts = audioCodec == MediaCodec::Aac && latmConfig == nullptr;
-    const auto rate = static_cast<std::uint32_t>(audioSampleRate);
-    const auto unitFrames = static_cast<std::uint32_t>(audioFramesPerPacket);
     MpegTsCompressedSample raw = first;
+    audioGap = false;
     while (true) {
-      std::size_t carried = audioCarry.size();
-      if (raw.bytes.empty() ||
-          raw.bytes.size() > limits.maximumAudioSampleBytes) {
-        assignError(error, "mpeg-ts sample exceeds native memory bounds");
-        return false;
-      }
-      audioWorkspace.assign(audioCarry.begin(), audioCarry.end());
-      audioWorkspace.insert(audioWorkspace.end(), raw.bytes.begin(),
-                            raw.bytes.end());
-      std::span<const std::byte> joined(audioWorkspace);
-      bool unanchored = false;
-      if (adts && !audioNextFrame) {
-        // A generation may open on a PES that begins inside an access unit it
-        // never saw start. That fragment is not audio this generation can
-        // decode; the first unit commencing after it is the anchor.
-        const std::optional<std::size_t> start = findAdtsAccessUnitStart(
-            joined, rate, audioChannels, unitFrames, audioLayout);
-        if (start) {
-          joined = joined.subspan(*start);
-          carried -= std::min(carried, *start);
-        } else {
-          // No whole header in view, but one may straddle into the next PES,
-          // exactly as a mid-stream cut does. Keep the bytes that could be
-          // its head; the anchor search reruns over them joined to the next
-          // PES, and its whole-frame chain is what proves them.
-          unanchored = true;
-          joined = joined.last(std::min(joined.size(), kAdtsHeaderBytes - 1));
-        }
-      }
-      std::size_t tail = unanchored ? 0 : joined.size();
-      audioLayout.reset();
-      if (!unanchored && !joined.empty() &&
-          !layOutMpegTsAudioFrames(joined, audioCodec, latmConfig, rate,
-                                   audioChannels, unitFrames, audioLayout,
-                                   error, adts ? &tail : nullptr)) {
-        return false;
-      }
-      // Ordinal, within `joined`, of the first unit commencing in THIS PES:
-      // everything before byte `carried` began in an earlier one.
-      std::optional<std::size_t> commencing;
-      for (std::size_t i = 0; i < audioLayout.count; ++i) {
-        if (audioLayout.sourceOffset[i] >= carried) {
-          commencing = i;
-          break;
-        }
-      }
-      if (!unanchored && !commencing && tail < joined.size() &&
-          tail >= carried) {
-        commencing = audioLayout.count;
-      }
-      if (!audioNextFrame && !commencing && audioLayout.count > 0) {
-        // Only a unit that commenced in the previous PES completed, and this
-        // PES's timestamp describes none of it: untimed, so it is dropped and
-        // the anchor search starts over on the next PES.
-        audioLayout.reset();
-        tail = joined.size();
-      }
-      if (commencing) {
-        if (!raw.presentationTime.valid() || raw.presentationTime.value < 0) {
-          assignError(error, "mpeg-ts sample has no exact nonnegative timing");
-          return false;
-        }
-        // A transport stream states audio time on a 90 kHz grid, which a 44.1
-        // kHz frame grid does not divide: 1024 frames are 2089.79... ticks, so
-        // a PES timestamp is always a rounded value. Rounding to the nearest
-        // frame recovers the truth the muxer rounded, and the ordinal counter
-        // that follows never rounds again.
-        const auto pesFrame = media::nearestAudioFrameIndex(raw.presentationTime, rate);
-        if (!pesFrame) {
-          assignError(error, "mpeg-ts audio timestamp is not representable");
-          return false;
-        }
-        // The anchor is the PES timestamp, less any lead-in that is not
-        // presented media (see the note at the top of this file).
-        // Less the units before it in `joined`, which is where publication
-        // starts: an anchor that commenced in the previous PES is one of them.
-        const std::int64_t stated =
-            *pesFrame - audioAnchorShiftFrames() -
-            static_cast<std::int64_t>(*commencing) * audioFramesPerPacket;
-        if (!audioNextFrame) {
-          audioNextFrame = stated;
-        } else {
-          // Tolerance is one whole access unit. Anything larger is a dropped
-          // or duplicated PES rather than muxer rounding, and continuing past
-          // it would publish audio the converter's exact-contiguity check
-          // would reject one sample later with a far less useful message.
-          const std::int64_t drift = stated - *audioNextFrame;
-          if (drift > audioFramesPerPacket || drift < -audioFramesPerPacket) {
-            assignError(error,
-                        "mpeg-ts audio access units are not contiguous on the "
-                        "codec frame grid");
-            return false;
-          }
-        }
-      }
-      audioCarry.assign(joined.begin() + static_cast<std::ptrdiff_t>(tail),
-                        joined.end());
-      if (audioLayout.count > 0) {
-        units = joined.first(tail);
-        break;
-      }
+      const Gathered gathered = gatherFrom(raw, units, error);
+      if (gathered == Gathered::Failed) return false;
+      if (gathered == Gathered::Units) break;
       // No access unit completed yet: the next PES must finish it.
       const media::mpegts::MpegTsCursorReadResult next =
           audioCursor->readNext(cancellation());
@@ -262,6 +175,8 @@ struct MpegTsMediaSource::Impl final
       }
       const auto* following = std::get_if<MpegTsCompressedSample>(&next);
       if (following == nullptr) {
+        // A recording that was cut ends like any other.
+        cutShort = audioNextFrame.has_value();
         assignError(error, "mpeg-ts audio ends inside an access unit");
         return false;
       }
@@ -271,13 +186,164 @@ struct MpegTsMediaSource::Impl final
       }
       raw = *following;
     }
-    const auto time = audioFrameTime(*audioNextFrame, rate);
+    audioDropped = 0;
+    const auto time = audioFrameTime(*audioNextFrame,
+                                     static_cast<std::uint32_t>(audioSampleRate));
     if (!time) {
       assignError(error, "mpeg-ts audio frame ordinal left the time domain");
       return false;
     }
     presentation = *time;
     return true;
+  }
+
+  enum class Gathered : std::uint8_t { Units, NeedsMore, Failed };
+
+  // What one PES makes of what was carried into it. `units` is good until the
+  // next call.
+  [[nodiscard]] Gathered gatherFrom(const MpegTsCompressedSample& raw,
+                                    std::span<const std::byte>& units,
+                                    std::string* error) {
+    const bool adts = audioCodec == MediaCodec::Aac && latmConfig == nullptr;
+    const auto rate = static_cast<std::uint32_t>(audioSampleRate);
+    const auto unitFrames = static_cast<std::uint32_t>(audioFramesPerPacket);
+    std::size_t carried = audioCarry.size();
+    if (raw.bytes.empty() ||
+        raw.bytes.size() > limits.maximumAudioSampleBytes) {
+      assignError(error, "mpeg-ts sample exceeds native memory bounds");
+      return Gathered::Failed;
+    }
+    audioWorkspace.assign(audioCarry.begin(), audioCarry.end());
+    audioWorkspace.insert(audioWorkspace.end(), raw.bytes.begin(),
+                          raw.bytes.end());
+    std::span<const std::byte> joined(audioWorkspace);
+    const bool searching = !audioNextFrame || audioLost;
+    if (adts && searching) {
+      // A generation may open on a PES that begins inside an access unit it
+      // never saw start. That fragment is not audio this generation can
+      // decode; the first unit commencing after it is the anchor.
+      const std::optional<std::size_t> start = findAdtsAccessUnitStart(
+          joined, rate, audioChannels, unitFrames, audioLayout);
+      if (!start) {
+        // No whole header in view, but one may straddle into the next PES,
+        // exactly as a mid-stream cut does. Keep the bytes that could be
+        // its head; the anchor search reruns over them joined to the next
+        // PES, and its whole-frame chain is what proves them.
+        joined = joined.last(std::min(joined.size(), kAdtsHeaderBytes - 1));
+        audioCarry.assign(joined.begin(), joined.end());
+        return Gathered::NeedsMore;
+      }
+      joined = joined.subspan(*start);
+      carried -= std::min(carried, *start);
+    }
+    std::size_t tail = joined.size();
+    const auto layOut = [&] {
+      return layOutMpegTsAudioFrames(joined, audioCodec, latmConfig, rate,
+                                     audioChannels, unitFrames, audioLayout,
+                                     error, adts ? &tail : nullptr);
+    };
+    bool broken = false;
+    if (!layOut()) {
+      if (audioLayout.formatChanged) return Gathered::Failed;
+      // The last unit before the break is where something is missing. Those
+      // before it are whole.
+      broken = audioLayout.count > 1;
+      if (broken) joined = joined.first(audioLayout.sourceOffset[audioLayout.count - 1]);
+      tail = joined.size();
+      if (!broken || !layOut()) return dropDamaged(raw, units, error);
+    }
+    // Ordinal, within `joined`, of the first unit commencing in THIS PES:
+    // everything before byte `carried` began in an earlier one.
+    std::optional<std::size_t> commencing;
+    for (std::size_t i = 0; i < audioLayout.count; ++i) {
+      if (audioLayout.sourceOffset[i] >= carried) {
+        commencing = i;
+        break;
+      }
+    }
+    if (!commencing && tail < joined.size() && tail >= carried) {
+      commencing = audioLayout.count;
+    }
+    if (searching && !commencing && audioLayout.count > 0) {
+      // Only a unit that commenced in the previous PES completed, and this
+      // PES's timestamp describes none of it: untimed, so it is dropped and
+      // the anchor search starts over on the next PES.
+      audioCarry.clear();
+      return Gathered::NeedsMore;
+    }
+    if (commencing && !raw.presentationTime.valid()) {
+      // The ordinal goes on without being checked, if there is one.
+      if (searching) {
+        assignError(error, "mpeg-ts sample has no exact nonnegative timing");
+        return dropDamaged(raw, units, error);
+      }
+    } else if (commencing) {
+      if (raw.presentationTime.value < 0) {
+        assignError(error, "mpeg-ts sample has no exact nonnegative timing");
+        return Gathered::Failed;
+      }
+      // A transport stream states audio time on a 90 kHz grid, which a 44.1
+      // kHz frame grid does not divide: 1024 frames are 2089.79... ticks, so
+      // a PES timestamp is always a rounded value. Rounding to the nearest
+      // frame recovers the truth the muxer rounded, and the ordinal counter
+      // that follows never rounds again.
+      const auto pesFrame = media::nearestAudioFrameIndex(raw.presentationTime, rate);
+      if (!pesFrame) {
+        assignError(error, "mpeg-ts audio timestamp is not representable");
+        return Gathered::Failed;
+      }
+      // The anchor is the PES timestamp, less any lead-in that is not
+      // presented media (see the note at the top of this file).
+      // Less the units before it in `joined`, which is where publication
+      // starts: an anchor that commenced in the previous PES is one of them.
+      const std::int64_t stated =
+          *pesFrame - audioAnchorShiftFrames() -
+          static_cast<std::int64_t>(*commencing) * audioFramesPerPacket;
+      if (!audioNextFrame) audioNextFrame = stated;
+      // Within one access unit it is muxer rounding. Beyond that, whole units
+      // are missing, or the stream was joined or its clock was set.
+      const std::int64_t drift = stated - *audioNextFrame;
+      if (audioLost || std::abs(drift) > audioFramesPerPacket) {
+        const std::int64_t missing = std::llround(
+            static_cast<double>(drift) / static_cast<double>(audioFramesPerPacket));
+        if (missing < 0) {
+          assignError(error,
+                      "mpeg-ts audio access units are not contiguous on the "
+                      "codec frame grid");
+          return Gathered::Failed;
+        }
+        // A unit that began before the gap and seems to end behind it.
+        if (*commencing > 0) return dropDamaged(raw, units, error);
+        *audioNextFrame += missing * audioFramesPerPacket;
+        audioGap = missing > 0;
+      }
+    }
+    audioLost = broken;
+    audioCarry.assign(joined.begin() + static_cast<std::ptrdiff_t>(tail),
+                      joined.end());
+    units = joined.first(tail);
+    return audioLayout.count > 0 ? Gathered::Units : Gathered::NeedsMore;
+  }
+
+  // Goes on without what was carried into this PES, or else without the PES.
+  // Fails if the file never had good sound, or if it is missing for longer than
+  // the converter would bear; `error` says what was wrong with it.
+  [[nodiscard]] Gathered dropDamaged(const MpegTsCompressedSample& raw,
+                                     std::span<const std::byte>& units,
+                                     std::string* error) {
+    constexpr unsigned kMaximumDropped{512};
+    if ((!audioNextFrame && !this->warm) || ++audioDropped > kMaximumDropped) return Gathered::Failed;
+    audioLost = audioNextFrame.has_value();
+    if (!audioCarry.empty()) {
+      audioCarry.clear();
+      return gatherFrom(raw, units, error);
+    }
+    const auto at = raw.presentationTime.valid()
+                        ? media::nearestAudioFrameIndex(raw.presentationTime, static_cast<std::uint32_t>(audioSampleRate))
+                        : std::nullopt;
+    return !at || !audioNextFrame || static_cast<double>(*at - *audioNextFrame) <= media::DamageCredit::kFull * audioSampleRate
+               ? Gathered::NeedsMore
+               : Gathered::Failed;
   }
 
   [[nodiscard]] std::optional<StagedSample> makeHead(
@@ -294,18 +360,16 @@ struct MpegTsMediaSource::Impl final
       assignError(error, "mpeg-ts sample refers to an unknown track");
       return std::nullopt;
     }
-    // The CONTAINER timestamp of sound is always nonnegative -- the exported
-    // timeline is rebased on the earliest first PTS across selected streams. Only
-    // pictures may lie before that: those shown ahead of the first key picture,
-    // where a film was cut in an open GOP. They are not shown. The DERIVED
-    // audio timeline is not: a lead-in codec's access unit 0 legitimately
-    // presents before media time zero, exactly as an Opus track's does in
-    // Matroska, and the window proof is what bounds it.
+    // Either may come before zero. A recording that begins in the middle of a
+    // broadcast begins with a picture that others, shown before it, follow; they
+    // need what was never recorded, and the consumer leaves them out. And the
+    // first access unit of a codec with a lead-in presents before zero, as in
+    // Matroska; the window proof is what bounds it.
     MediaTime audioPresentation{};
     std::span<const std::byte> audioUnits;
     if (video) {
       if (!raw.presentationTime.valid()) {
-        assignError(error, "mpeg-ts sample has no exact timing");
+        assignError(error, "mpeg-ts picture has no time");
         return std::nullopt;
       }
       if (raw.bytes.empty() ||
@@ -401,7 +465,7 @@ struct MpegTsMediaSource::Impl final
     sample.decodeTime = video ? raw.decodeTime : MediaTime{};
     sample.duration = duration;
     sample.keyFrame = video ? raw.keyFrame : true;
-    sample.discontinuity = false;
+    sample.discontinuity = video ? raw.referenceMissing : audioGap;
     sample.sampleCount = static_cast<std::uint32_t>(sampleCount);
     sample.payload = media::MediaPayloadLease(std::move(storage));
     if (!sealSample(sample, video, error)) {
@@ -420,6 +484,8 @@ struct MpegTsMediaSource::Impl final
     resetAudioFacts();
     audioChannels = 0;
     audioNextFrame.reset();
+    audioLost = audioGap = false;
+    audioDropped = 0;
     if (!this->warm || !aacSbrCheck.ruledOut()) {
       aacSbrCheckArmed = false;
     }
@@ -520,8 +586,14 @@ struct MpegTsMediaSource::Impl final
       assignError(error, "mpeg-ts audio decode start is not comparable");
       return false;
     }
+    // So is the span up to the next sound that there is, if a seek goes to where
+    // it is missing.
+    const auto untilSound = media::compareMediaTime(window.decodeStart, *floor);
+    const auto seconds = [](MediaTime time) { return static_cast<double>(time.value) / time.timescale; };
+    const bool soundMissing = this->warm && untilSound == MediaTimeOrder::Greater &&
+                              seconds(window.decodeStart) - seconds(*floor) <= media::DamageCredit::kFull;
     window.startsAtStreamOrigin =
-        *againstTrackStart != MediaTimeOrder::Greater;
+        *againstTrackStart != MediaTimeOrder::Greater || soundMissing;
     if (window.startsAtStreamOrigin) {
       const auto decodable = media::firstDecodableAudioTime(
           window.decodeStart, audioCodec,
@@ -595,6 +667,7 @@ struct MpegTsMediaSource::Impl final
 
   void resetContainerFacts() noexcept {
     audioNextFrame.reset();
+    audioLost = audioGap = false;
     audioCarry.clear();
   }
 };

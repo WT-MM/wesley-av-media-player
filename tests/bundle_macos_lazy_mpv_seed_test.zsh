@@ -329,30 +329,14 @@ create_app() {
     "$app/Contents/Info.plist"
 }
 
+# Every node with its type, mode and link target, and every file's content. A
+# process for each of them took most of this test's time.
 tree_digest() {
-  local app="$1"
-  local node relative kind mode payload
-  {
-    while IFS= read -r -d '' node; do
-      relative="${node#$app/}"
-      mode="$(stat -f '%Lp' "$node")"
-      if [[ -L "$node" ]]; then
-        kind=link
-        payload="$(readlink "$node")"
-      elif [[ -d "$node" ]]; then
-        kind=directory
-        payload=""
-      elif [[ -f "$node" ]]; then
-        kind=file
-        payload="$(shasum -a 256 "$node" | awk '{print $1}')"
-      else
-        kind=other
-        payload=""
-      fi
-      print -rn -- "${#relative}:$relative"$'\0' \
-        "$kind"$'\0'"$mode"$'\0'"${#payload}:$payload"$'\0'
-    done < <(/usr/bin/find -s "$app" -print0)
-  } | shasum -a 256 | awk '{print $1}'
+  (
+    cd "$1"
+    /usr/bin/find -s . -print0 | xargs -0 /usr/bin/stat -f '%N%t%HT%t%Lp%t%Y'
+    /usr/bin/find -s . -type f -print0 | xargs -0 shasum -a 256
+  ) | shasum -a 256 | awk '{print $1}'
 }
 
 expect_no_stage() {

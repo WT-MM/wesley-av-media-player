@@ -379,6 +379,8 @@ struct ElementaryStream {
   bool ac3Descriptor{false};
   bool eac3Descriptor{false};
   bool registrationAc3{false};
+  // Private PES that is not known as sound and not as anything else either.
+  bool maybeAudio{false};
   // ISO_639_language_descriptor (0x0A): the first code, NUL-terminated.
   std::array<char, 4> language{};
 
@@ -581,6 +583,17 @@ struct NalRange {
   std::uint32_t offset{0};
   std::uint32_t size{0};
 };
+
+// What a picture says about those before and after it (H.264 7.3.3, HEVC
+// 7.3.1.2), from its slices.
+struct PictureRole {
+  bool referred{false};  // others may need it
+  // H.264: frame_num, which goes up by one behind every picture that others may
+  // need. `numberBits` is its width as the SPS says it; 0: there is none.
+  std::optional<std::uint32_t> number;
+};
+[[nodiscard]] PictureRole pictureRole(std::span<const std::byte> bytes, std::span<const NalRange> nals,
+                                      bool hevc, unsigned numberBits) noexcept;
 
 // What a decoder is given of a unit: every NAL unit behind its length, or the
 // bytes as they are if there is no list.

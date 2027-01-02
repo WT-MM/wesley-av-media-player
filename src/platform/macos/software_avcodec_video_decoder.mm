@@ -1,6 +1,7 @@
 #include "software_avcodec_video_decoder.hpp"
 #include "software_presentation_pool.hpp"
 #include "media/avcodec/decode_worker.hpp"
+#include "media/damage.hpp"
 #include "media/media_codec_facts.hpp"
 #include "media/media_iso_color.hpp"
 #include "media/video_codec_configuration.hpp"
@@ -53,6 +54,10 @@ struct SoftwareAvcodecVideoDecoder::Impl {
   std::atomic<bool> published{false};
   std::atomic<const char*> error{nullptr};
   std::uint64_t submitted{},delivered{},pressure{},generation{};
+  // The worker says how many packets were invalid, and not which. What it gives
+  // comes in the order of presentation.
+  media::PictureDamage damage;
+  std::uint32_t invalidSeen{};
   unsigned depth{};
   bool chroma422{},fullRange{};
   // The diagnostic takeLastError() hands over once; failure state itself stays
@@ -142,9 +147,11 @@ struct SoftwareAvcodecVideoDecoder::Impl {
     } else if(codec==Codec::Vp9) extra={};
     Configuration config{codec,extra,generation,generation,
       static_cast<unsigned>(configuration.codedSize.width),static_cast<unsigned>(configuration.codedSize.height)};
-    config.bitDepth=depth; config.chroma=chroma422?2:1;
+    config.bitDepth=depth; config.chroma=chroma422?2:1; config.skipsInvalid=true;
     if(!started->configure(config)) { *reason=started->failure(); return false; }
     state=Running{std::move(started)};
+    invalidSeen=0;
+    damage.restart();
     return true;
   }
 };
@@ -179,6 +186,7 @@ bool SoftwareAvcodecVideoDecoder::configure(const VideoStreamConfiguration& conf
   s.pixelFormat=biplanarVideoRangeFormat(s.chroma422,s.depth==10);
   if(s.fullRange) s.pixelFormat=fullRangeCounterpartFormat(s.pixelFormat);
   s.error.store(nullptr);
+  s.damage={};
   s.reported=nullptr;
   const char* reason=nullptr;
   if(!s.pool.configure(configuration.codedSize.width,configuration.codedSize.height,s.pixelFormat) || !s.start(&reason)) {
@@ -196,7 +204,18 @@ VideoDecodeSubmitResult SoftwareAvcodecVideoDecoder::submitCMSampleBuffer(CMSamp
   }
   auto& worker=*running->worker;
   if(running->endOfStream!=Impl::EndOfStream::Streaming) { s.latch("AvcodecSubmitAfterEndOfStream",error); return VideoDecodeSubmitResult::Rejected; }
-  if(running->awaitingKeyFrame && !sampleIsSyncSample(sample)) {
+  const bool keyFrame=sampleIsSyncSample(sample);
+  const ShownSpan span=ShownSpan::of({CMSampleBufferGetPresentationTimeStamp(sample),CMSampleBufferGetDuration(sample)});
+  const auto invalid=worker.invalidPackets();
+  const bool refused=std::exchange(s.invalidSeen,invalid)!=invalid;
+  // The refused one is a little earlier than this; the still is counted from
+  // the last picture that was shown.
+  bool left=refused && !s.damage.drop(span.begin,span.begin,false);
+  const bool leftOut=s.damage.leavesOut(span.begin,keyFrame);
+  left=left || (leftOut && !s.damage.drop(span.begin,span.end,keyFrame));
+  if(left) { s.latch(kTooMuchDamage,error); return VideoDecodeSubmitResult::Rejected; }
+  if(leftOut) return VideoDecodeSubmitResult::Accepted;
+  if(running->awaitingKeyFrame && !keyFrame) {
     s.latch("decoder requires a key frame after configure or flush",error);
     return VideoDecodeSubmitResult::Rejected;
   }
@@ -213,7 +232,10 @@ VideoDecodeSubmitResult SoftwareAvcodecVideoDecoder::submitCMSampleBuffer(CMSamp
   PacketTiming timing{exact(CMSampleBufferGetPresentationTimeStamp(sample)),exact(CMSampleBufferGetDecodeTimeStamp(sample)),
     exact(CMSampleBufferGetDuration(sample)),generation,generation};
   switch(worker.submit(scratch.first(bytes),timing)) {
-  case WorkerResult::Accepted: running->awaitingKeyFrame=false; ++s.submitted; return VideoDecodeSubmitResult::Accepted;
+  case WorkerResult::Accepted:
+    running->awaitingKeyFrame=false; ++s.submitted;
+    if(keyFrame) s.damage.tries(span.begin);
+    return VideoDecodeSubmitResult::Accepted;
   case WorkerResult::Backpressure: ++s.pressure; return VideoDecodeSubmitResult::Backpressure;
   default: s.latch("AvcodecPacketSubmissionRefused",error); return VideoDecodeSubmitResult::Rejected;
   }
@@ -244,13 +266,19 @@ VideoDecodeDrainProgress SoftwareAvcodecVideoDecoder::drainPresentation(std::uin
   else failure="AvcodecNotConfigured";
   if(failure) { s.latch(failure,error); return VideoDecodeDrainProgress::Failed; }
   if(!s.published.load(std::memory_order_acquire)) { worker->retryOutput(); return VideoDecodeDrainProgress::Quiescing; }
-  const auto result=s.sink->enqueue(s.pending,error);
+  const auto timing=s.pending.timing();
+  const ShownSpan span=ShownSpan::of(timing);
+  const bool unusable=s.damage.unusable(span.begin,timing.keyFrame);
+  const auto result=unusable?FrameEnqueueResult::Accepted:s.sink->enqueue(s.pending,error);
   if(result==FrameEnqueueResult::Backpressure)return VideoDecodeDrainProgress::Quiescing;
   if(result==FrameEnqueueResult::Rejected) {
     s.fail("AvcodecSinkRejectedFrame"); s.latch("AvcodecSinkRejectedFrame",error);
     return VideoDecodeDrainProgress::Failed;
   }
-  s.pending.reset(); s.published.store(false,std::memory_order_release); ++s.delivered;
+  s.delivered+=!unusable;
+  const bool stays=unusable?s.damage.drop(span.begin,span.end,timing.keyFrame):s.damage.show(span.begin,span.end,timing.keyFrame);
+  if(!stays) s.fail(kTooMuchDamage);
+  s.pending.reset(); s.published.store(false,std::memory_order_release);
   worker->retryOutput(); return VideoDecodeDrainProgress::Progress;
 }
 VideoDecodeDrainProgress SoftwareAvcodecVideoDecoder::drainEndOfStream(std::uint64_t generation,std::string* error) {
@@ -315,6 +343,7 @@ VideoDecoderStats SoftwareAvcodecVideoDecoder::stats() const noexcept {
   result.acceptsCompressedSample=worker && worker->hasCapacity();
   result.retainedPresentationFrames=s.published.load(std::memory_order_acquire)?1:0;
   result.pendingPresentationFrames=result.retainedPresentationFrames;
+  result.damagedFrames=s.damage.totals().pictures; result.stillSeconds=s.damage.totals().seconds;
   result.submittedFrames=s.submitted; result.deliveredFrames=s.delivered; result.backpressuredSubmissions=s.pressure;
   result.requestedOutputPixelFormat=s.pixelFormat; result.actualOutputPixelFormat=s.pixelFormat;
   return result;

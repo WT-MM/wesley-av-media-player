@@ -564,6 +564,10 @@ void seekCeilingIsTheLastPresentableFrame() {
     if (withVideo) {
       earlier(value.tracks.front().duration);
     }
+    if (withAudio && withVideo) {
+      // Silence goes on after a shorter sound, to the end of the picture.
+      if (compareMediaTime(audioEnd, want) == MediaTimeOrder::Less) audioEnd = want;
+    }
     if (withAudio) {
       // Frames that start before the audio end: ceil(end * rate).
       const __int128 frames =

@@ -237,6 +237,24 @@ class NativeSourceCore {
     assetContext = std::move(context);
     videoLane.reset(descriptor->selectedVideo.has_value());
     audioLane.reset(descriptor->selectedAudio.has_value());
+    if (windowAfterSound()) {
+      audioLane.end();
+    }
+  }
+
+  // The audio window of a generation that begins where the sound has ended and
+  // the picture goes on; nothing for any other. There is no sample to read for
+  // it: its sound has ended before it began, and the clock runs on through the
+  // silence that the dispatcher states.
+  [[nodiscard]] std::optional<media::MediaAudioGenerationWindow>
+  windowAfterSound() const noexcept {
+    if (!requestedTarget || seekMode != media::MediaSeekMode::Accurate ||
+        !descriptor->selectedVideo || !descriptor->selectedAudio) {
+      return std::nullopt;
+    }
+    const auto* sound = media::findMediaTrack(*descriptor, *descriptor->selectedAudio);
+    return sound == nullptr ? std::nullopt
+                            : media::audioWindowAfterSound(*sound, *requestedTarget);
   }
 
   // Admission proof: one real head retained from every selected output. The
@@ -843,6 +861,10 @@ class NativeCustomSourceCore : public NativeSourceCore<Derived, Traits> {
 
   // ---- staging helpers shared by every makeHead ---------------------------
 
+  // Set by a makeHead that gives nothing because its track is cut off there,
+  // which is an end and no failure.
+  bool cutShort{false};
+
   void resetAudioFacts() noexcept {
     audioProofStated = false;
     audioProofCeiling.reset();
@@ -910,7 +932,9 @@ class NativeCustomSourceCore : public NativeSourceCore<Derived, Traits> {
     std::optional<StagedSample> head =
         derived().makeHead(std::get<CompressedSample>(result), video, error);
     if (!head) {
-      return false;
+      if (!std::exchange(cutShort, false) || admission) return false;
+      lane(video).end();
+      return true;
     }
     const media::MediaSample& sample = std::get<media::MediaSample>(head->value);
     head->orderTime = Traits::mergeOrderKey(sample);
@@ -1106,8 +1130,10 @@ class NativeCustomSourceCore : public NativeSourceCore<Derived, Traits> {
       withdrawFailedOperation();
       return started;
     }
-    if (!derived().stateAudioWindow(plan, started.audioWindow,
-                                    &started.error)) {
+    if (const auto silent = this->windowAfterSound()) {
+      started.audioWindow = *silent;
+    } else if (!derived().stateAudioWindow(plan, started.audioWindow,
+                                           &started.error)) {
       started.status = media::MediaSourceOpenStatus::Unsupported;
       withdrawFailedOperation();
       return started;

@@ -502,6 +502,7 @@ void testPausedTargetAfterLastPicture() {
     static_cast<void>(NativeVideoConsumerTestAccess::pumpScheduler(*fixture.consumer));
   expect(fixture.consumer->facts().submittedFrames == 0 && fixture.consumer->facts().discardedPrerollFrames == 1,
          "the last picture is neither shown nor dropped while another may follow");
+  expect(!fixture.consumer->lastPictureEnd().valid(), "nothing shown has no end");
   NativeVideoConsumerTestAccess::finishDecoding(*fixture.consumer);
   static_cast<void>(NativeVideoConsumerTestAccess::pumpScheduler(*fixture.consumer));
   expect(fixture.consumer->facts().submittedFrames == 1 && fixture.consumer->facts().discardedPrerollFrames == 1,
@@ -512,6 +513,12 @@ void testPausedTargetAfterLastPicture() {
              CMTimeCompare(event->timing.presentationTime, CMTimeMake(960, 1000)) == 0 &&
              CMTimeCompare(event->timing.duration, CMTimeMake(180, 1000)) == 0,
          "from its own time to one picture past the target");
+  expect(media::compareMediaTime(fixture.consumer->lastPictureEnd(), {1140, 1000}) ==
+             media::MediaTimeOrder::Equal,
+         "which is when a file without sound ends");
+  while (fixture.consumer->flush(7, 8, timeline(8, {0, 1})) ==
+         media::NativeMediaConsumerProgress::Quiescing) {}
+  expect(!fixture.consumer->lastPictureEnd().valid(), "after a seek the next picture says it anew");
 }
 
 void testDrawAckGatesNextFrame() {

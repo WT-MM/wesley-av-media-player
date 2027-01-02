@@ -1251,6 +1251,17 @@ ApplicationWindow {
         onLoaded: item.open()
     }
 
+    // The style's own title, but a long file name wraps instead of losing its end.
+    component DialogTitle: Label {
+        font.bold: true
+        // Bold's own axes, or it takes the window font's (see AppText).
+        font.variableAxes: ({ "wght": 700, "wdth": 100 })
+        padding: 12
+        wrapMode: Text.Wrap
+        maximumLineCount: 3
+        elide: Text.ElideRight
+    }
+
     Component {
         id: errorDialogComponent
 
@@ -1318,18 +1329,9 @@ ApplicationWindow {
                 }
             }
 
-            // The style's own header, but a long file name wraps instead of
-            // losing its end.
-            header: Label {
+            header: DialogTitle {
                 text: errorDialog.title
-                font.bold: true
-                // Bold's own axes, or it takes the window font's (see AppText).
-                font.variableAxes: ({ "wght": 700, "wdth": 100 })
-                padding: 12
                 bottomPadding: 0
-                wrapMode: Text.Wrap
-                maximumLineCount: 3
-                elide: Text.ElideRight
                 color: errorDialog.palette.text
             }
 
@@ -1382,6 +1384,11 @@ ApplicationWindow {
             anchors.centerIn: Overlay.overlay
             closePolicy: Popup.CloseOnEscape
             implicitWidth: 360
+
+            header: DialogTitle {
+                text: jobDialog.title
+                color: jobDialog.palette.text
+            }
 
             contentItem: Label {
                 id: jobMessage
@@ -2156,6 +2163,25 @@ ApplicationWindow {
             visible: root.controller.hasMedia && subtitleText.text.length > 0
             z: 1
 
+            // Qt keeps a picture of every letter it has drawn for as long as the
+            // font is in use: after a film in Chinese or Japanese 100 MB, in a 4K
+            // window 300. But it keeps those of a font's last four scales only, so
+            // when the letters drawn at one scale would pass 8 MB, the text goes on
+            // at a scale a ten-millionth larger. Measured: 50 to 70 MB.
+            transformOrigin: Item.TopLeft
+            scale: 1 + renewals % 5 * Math.pow(2, -23)
+            property int renewals: 0
+            property var letters: new Set()
+            function keepLettersOf(text) {
+                const size = subtitleText.font.pixelSize * Screen.devicePixelRatio;
+                for (const letter of text)
+                    letters.add(letter);
+                if (letters.size * size * size * 5 <= 8 * 1024 * 1024)
+                    return;
+                letters = new Set(text);
+                ++renewals;
+            }
+
             // The system caption style (Accessibility > Captions), for the
             // parts the user said video may not override; absent keys keep
             // WAM's own look. Bitmap subtitles are pictures and keep theirs.
@@ -2218,6 +2244,7 @@ ApplicationWindow {
                 // a rich-text surface that a subtitle file could inject into.
                 textFormat: Text.PlainText
                 text: root.controller.subtitleText
+                onTextChanged: if (drawsOwnEdge) subtitleLayer.keepLettersOf(text)
                 color: subtitleLayer.captionStyle.color !== undefined ? subtitleLayer.captionStyle.color : "#ffffff"
                 font.pixelSize: Math.max(10, Math.round(Math.min(stage.width, stage.height * 1.6) * 0.032 * subtitleLayer.userScale
                     * (subtitleLayer.captionStyle.scale !== undefined ? subtitleLayer.captionStyle.scale : 1)))
@@ -2236,6 +2263,9 @@ ApplicationWindow {
                 }
                 readonly property bool drawsOwnEdge: GraphicsInfo.api === GraphicsInfo.Software
                 readonly property list<point> edgeOffsets: {
+                    // They would show through letters the user wants translucent.
+                    if (color.a < 1)
+                        return [];
                     switch (edge) {
                     case Text.Normal: return [];
                     case Text.Raised: return [Qt.point(0, 1)];

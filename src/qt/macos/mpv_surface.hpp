@@ -33,7 +33,7 @@ class MpvSurface final {
   MpvSurface& operator=(const MpvSurface&) = delete;
 
   [[nodiscard]] const std::shared_ptr<qt::PlayerCore>& core() const noexcept;
-  // Draws mpv's current picture at the view's size and shows it.
+  // Draws mpv's current picture at the view's size, and shows it when it is due.
   void draw();
   // Whether the layer shows a picture yet, and a copy of it.
   [[nodiscard]] bool showing() const noexcept;

@@ -354,6 +354,9 @@ class NativeVideoConsumer final : public media::NativeVideoConsumer {
   // Both members are plain scalars written only by setDueHint/clearDueHint on
   // this same worker thread, so no synchronisation is required or implied.
   [[nodiscard]] std::uint64_t nextDueHostTicks() const noexcept;
+  // Where the picture given to the output last ends. Invalid before the first
+  // one of this generation.
+  [[nodiscard]] media::MediaTime lastPictureEnd() const noexcept;
 
  private:
   class Sink;

@@ -1,5 +1,6 @@
 #include "media/native_media_source.hpp"
 #include "media/native_qualified_color.hpp"
+#include "media/audio_codec_timing.hpp"
 #include "media/media_codec_facts.hpp"
 #include "media/native_exact_playback.hpp"
 
@@ -1005,6 +1006,19 @@ bool validateMediaSample(const MediaSample& sample,
     break;
   }
   return true;
+}
+
+std::optional<MediaAudioGenerationWindow> audioWindowAfterSound(
+    const MediaTrackDescriptor& sound, MediaTime target) noexcept {
+  const auto rate = sound.audio ? exactAudioSampleRate(sound.audio->sampleRate)
+                                : std::nullopt;
+  const auto start = rate ? audioFrameAtOrAfter(target, *rate) : std::nullopt;
+  const auto againstEnd =
+      start ? compareMediaTime(*start, sound.duration) : std::nullopt;
+  if (!againstEnd || *againstEnd == MediaTimeOrder::Less || sound.duration.value <= 0) {
+    return std::nullopt;
+  }
+  return MediaAudioGenerationWindow{*start, *start};
 }
 
 bool validateMediaDiscontinuity(

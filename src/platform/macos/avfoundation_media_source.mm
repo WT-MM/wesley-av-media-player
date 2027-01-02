@@ -2060,10 +2060,14 @@ class ProductionGeneration final : public AVFoundationGeneration {
         // or before it; the declared audio window then keeps A exact while its
         // earlier decode start D makes [D, A) the discarded priming window.
         // KeyFrame keeps its strict A = D = RAP rule and is left untouched.
+        // Where the sound has ended there is none to prime: walking back to
+        // its last packet could decode most of a film.
         CMTime searchStart = *target;
         std::optional<std::size_t> firstPacket;
+        const bool afterSound = videoTrack != nil && selectedAudio != nullptr &&
+                                media::audioWindowAfterSound(*selectedAudio, *request_.target);
         if (request_.seekMode == media::MediaSeekMode::Accurate &&
-            descriptor->selectedAudio) {
+            descriptor->selectedAudio && !afterSound) {
           const std::optional<AudioPrimingPlan> priming =
               selectedAudio == nullptr
                   ? std::optional<AudioPrimingPlan>{}
@@ -2106,7 +2110,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
         // An asset reader has one range for both tracks, so its pictures start
         // from the audio's priming. Cursors start each track where it must.
         decodeStart = videoTrack == nil ? searchStart
-                      : startCursors(videoTrack, audioTrack, *target, firstPacket, file)
+                      : startCursors(videoTrack, afterSound ? nil : audioTrack, *target, firstPacket, file)
                           ? *cursor_start_
                           : fullSyncStart(videoTrack, searchStart);
         if (cursor_start_ && request_.assetContext == nullptr && audioTrack != nil &&
@@ -3795,12 +3799,14 @@ struct AVFoundationMediaSource::Impl final
       withdrawFailedOperation();
       return generationStart(std::move(started));
     }
+    const auto silent = windowAfterSound();
     started.audioWindow =
-        audioGenerationWindow(started.actualDecodeStart,
-                              started.declaredAudioMediaStart,
-                              started.declaredPresentationEnd,
-                              started.declaredAudioEnd)
-            .value_or(media::MediaAudioGenerationWindow{});
+        silent ? *silent
+               : audioGenerationWindow(started.actualDecodeStart,
+                                       started.declaredAudioMediaStart,
+                                       started.declaredPresentationEnd,
+                                       started.declaredAudioEnd)
+                     .value_or(media::MediaAudioGenerationWindow{});
     publishOpen();
     return generationStart(std::move(started));
   }

@@ -53,11 +53,15 @@ struct MpegTsAudioFrameLayout {
   std::size_t count{0};
   std::size_t outputBytes{0};
   std::uint64_t decodedFrames{0};
+  // Refused because a whole access unit is of another format, and not for
+  // damage.
+  bool formatChanged{false};
 
   void reset() noexcept {
     count = 0;
     outputBytes = 0;
     decodedFrames = 0;
+    formatChanged = false;
   }
 };
 
@@ -73,7 +77,9 @@ struct MpegTsAudioFrameLayout {
 // A payload that does not divide exactly into whole frames is refused. The
 // alternative -- decoding the frames that did parse and dropping a trailing
 // remainder -- is the silent-drop failure mode, and here it would also break
-// the exact frame-grid continuity the converter checks on the NEXT sample.
+// the exact frame-grid continuity the converter checks on the NEXT sample. What
+// was laid out up to there stays in `layout`, for a caller that says that
+// something is missing behind it.
 // `latmConfig` is the StreamMuxConfig the demuxer proved at preparation, and it
 // is what distinguishes the two AAC framings: non-null means LOAS/LATM, null
 // means ADTS. MediaCodec::Aac alone cannot say, and must not -- the two are one

@@ -65,6 +65,12 @@ struct NativeAudioBackendResult {
   bool needsInput{false};
   bool drained{false};
   bool failed{false};
+  // With `failed`: a packet was broken, and nothing else is wrong. Another one
+  // can be decoded after a reset().
+  bool damaged{false};
+  // The frames are silence for sound that was lost. For a backend that decodes
+  // ahead, and so cannot be reset behind each packet that is broken.
+  bool lost{false};
 };
 
 // Owner-thread decoder boundary. Implementations may throw; the wrapper
@@ -242,6 +248,9 @@ struct NativeAudioConverterStats {
   std::uint64_t decodedPcmFrames{0};
   std::uint64_t discardedTrimFrames{0};
   std::uint64_t insertedSilenceFrames{0};
+  // Silence in place of sound that is damaged or missing in the file. Kept
+  // across generations.
+  std::uint64_t damagedFrames{0};
   std::uint64_t publishedPcmFrames{0};
   std::int64_t presentationFloorFrame{0};
   std::int64_t firstPublishedFrame{0};
@@ -274,7 +283,9 @@ struct NativeAudioConverterStats {
 // 1, and Reverse/FillDiscontinuitiesWithSilence/EmptyMedia only false. Missing
 // keys carry their documented defaults. Input and output CoreMedia timing must
 // be identical, packet durations must map to integral output frames, and the
-// generation must be contiguous. Thus an unrepresented edit or codec trim is
+// generation must be contiguous, unless the source says that sound is missing
+// (MediaSample::discontinuity). That, and a packet that cannot be decoded, is a
+// silence of the same length, as far as media::DamageCredit allows. Thus an unrepresented edit or codec trim is
 // rejected before its affected PCM can be published. Encoded audio decodeOnly
 // is always rejected; accurate-seek trimming is authorized only by the
 // generation timeline.

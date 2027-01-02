@@ -201,6 +201,8 @@ elif case == 'midfail':
         name = f'{written.suffix[1:]}-grows'
         growing = root / f'growing{written.suffix}'
         growing.write_bytes(written.read_bytes())
+        # The thread must not look at the samples of an earlier run.
+        (root / f'{case}-{name}' / 'samples.jsonl').unlink(missing_ok=True)
         def grow():
             samples = root / f'{case}-{name}' / 'samples.jsonl'
             while not (samples.exists() and any(r.get('media_seconds') and r['media_seconds'] > 3
@@ -213,6 +215,103 @@ elif case == 'midfail':
         check(growing.stat().st_size > written.stat().st_size, f'{name}: it grew while it played')
         check(max(s['media_seconds'] or 0 for s in samples) > 4 and not any(s['backend'] == 'mpv' for s in samples),
               f'{name}: it plays on natively')
+elif case == 'damaged':
+    # A recording that lost some packets plays on natively, without a word. One
+    # that is damaged throughout goes to mpv, once, wherever it is seeked.
+    path = root / 'whole.ts'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30,noise=alls=10:allf=t',
+                    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '20', '-pix_fmt', 'yuv420p', '-c:v', 'libx264',
+                    '-preset', 'ultrafast', '-bf', '2', '-g', '30', '-c:a', 'aac', str(path)], check=True, timeout=60)
+    data = path.read_bytes()
+    packets = [data[i:i + 188] for i in range(0, len(data), 188)]
+    pid = lambda packet: (packet[1] & 31) << 8 | packet[2]
+    def without(name, lost):
+        """A copy without the packets for which lost(place in the film, number, pid) is true."""
+        copy = root / name
+        copy.write_bytes(b''.join(p for i, p in enumerate(packets) if not lost(i / len(packets), i, pid(p))))
+        return copy
+    places = {len(packets) * k // 20 for k in (3, 6, 9)}  # a packet in the third, sixth and ninth second
+    little = without('little.ts', lambda place, i, kind: any(0 <= i - p < 4 for p in places))
+    much = without('much.ts', lambda place, i, kind: place > 0.2 and i % 40 == 0)
+    log, reports, samples = run(f'{case}-little', little, 'report@12000', ms=13000)
+    check(not any(s['backend'] == 'mpv' for s in samples), 'A few lost packets do not end the native player')
+    check(windows(reports)[-1]['pos'] > 10 and windows(reports)[-1]['playing'] == 1, 'It plays on through them')
+    check(not any(n['error'] or n['notice'] for n in notices(reports)), 'Nothing is said about damage that stays native')
+    check('WAM: damaged pictures=' in log or 'WAM: damaged sound_ms=' in log, 'The log says what was missing')
+    seeks = ','.join(f'gototime:0:{5 + k % 3}@400' for k in range(10))
+    for name, script in [('much', 'report@12000'), ('much-seeks', f'report@800,{seeks},report@3000')]:
+        log, reports, samples = run(f'{case}-{name}', much, script, ms=13000)
+        backends = [s['backend'] for s in samples if s['session_epoch']]
+        changes = sum(a != b for a, b in zip(backends, backends[1:]))
+        check(backends[-1] == 'mpv' and changes == 1, f'{name}: one change to mpv, and it stays there: {changes}')
+        check(windows(reports)[-1]['playing'] == 1, f'{name}: it plays on')
+        check('is damaged for this player' in log, f'{name}: the log says why')
+elif case == 'cutoff':
+    # A recording that was cut off, or is still being written, ends like any
+    # other file: Stop, Play Next and Loop happen. Cut within the last packet of
+    # sound it stood still instead, playing, with its last pictures never due.
+    import threading, time
+    clips = root / 'cutoff'
+    shutil.rmtree(clips, ignore_errors=True)
+    clips.mkdir()
+    def recording(name, sound):
+        path = clips / name
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=8',
+                        '-f', 'lavfi', '-i', f'anullsrc=r=48000:cl=stereo:d={sound}', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30',
+                        '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(path)], check=True, timeout=60)
+        data = path.read_bytes()
+        packets = [data[i:i + 188] for i in range(0, len(data), 188)]
+        # Where each PES of sound begins.
+        return path, data, [i for i, p in enumerate(packets) if (p[1] & 31) << 8 | p[2] == 257 and p[1] & 64]
+    whole, data, starts = recording('whole.ts', 8)
+    # Behind the first packet of a sound PES, in the middle of it, anywhere.
+    cuts = {'first': (starts[len(starts) // 2] + 1) * 188, 'middle': (starts[len(starts) * 2 // 3] + 3) * 188 + 77, 'any': len(data) * 7 // 10 + 5}
+    pieces = {name: data[:size] for name, size in cuts.items()}
+    # And of a recording whose sound ends two seconds before its picture: in the
+    # last packet of sound, which comes at the very end, and in the silence.
+    _, brief, ends = recording('brief.ts', 6)
+    pieces |= {'last-sound': brief[:(ends[-1] + 1) * 188], 'silence': brief[:len(brief) * 9 // 10 + 5]}
+    begin = {'last-sound': 5, 'silence': 6.3}
+    script = 'atend:0@1,'
+    for name, piece in pieces.items():
+        (clips / name).mkdir()
+        (clips / name / 'a.ts').write_bytes(piece)
+        shutil.copyfile(whole, clips / name / 'b.ts')
+        script += f'load:0:{clips / name / "a.ts"}@1,await:0:settled@1,report@1,gototime:0:{begin.get(name, 3)}@200,play:0@1,report@4500,'
+    _, reports, samples = run(f'{case}-stop', whole, 'await:0:settled@1,' + script + 'quit@1', ms=60000)
+    rows = windows(reports)
+    check(all(s['backend'] == 'native' for s in samples if s['session_epoch']), 'plays on the native route')
+    for name, before, after in zip(pieces, rows[::2], rows[1::2]):
+        check(after['source'] == 'a.ts' and after['playing'] == 0 and after['pos'] > before['dur'] - 0.2,
+              f"{name}: stops at its end: {after['pos']:.2f} of {before['dur']:.2f}, playing {after['playing']}")
+    first = clips / 'first' / 'a.ts'
+    _, reports, _ = run(f'{case}-next', first, 'atend:1@1,await:0:settled@1,gototime:0:3@200,report@4000', ms=12000)
+    check(windows(reports)[-1]['source'] == 'b.ts' and windows(reports)[-1]['playing'] == 1, f'Play Next goes on with the next file: {windows(reports)[-1]["source"]}')
+    _, reports, _ = run(f'{case}-loop', first, 'atend:2@1,await:0:settled@1,gototime:0:3@200' + ',report@500' * 8, ms=12000)
+    positions = [r['pos'] for r in windows(reports)]
+    check(any(later < earlier for earlier, later in zip(positions, positions[1:])) and windows(reports)[-1]['playing'] == 1, f'Loop goes round: {positions}')
+    # Still being written, faster than it plays. It ends where it ended when it
+    # was opened; what came since is there when it is opened again.
+    growing = clips / 'growing.ts'
+    growing.write_bytes(data[:cuts['first']])
+    writing = True
+    def grow():
+        with growing.open('ab') as f:
+            for at in range(cuts['first'], len(data), 20_000):
+                if not writing: break
+                f.write(data[at:at + 20_000])
+                f.flush()
+                time.sleep(0.15)
+    writer = threading.Thread(target=grow, daemon=True)
+    writer.start()
+    _, reports, samples = run(f'{case}-growing', growing, 'atend:0@1,await:0:settled@1,report@1,gototime:0:3@200,play:0@1,report@4500,'
+                              f'load:0:{growing}@1,await:0:settled@1,report@1', ms=14000)
+    writing = False
+    writer.join()
+    before, after, again = windows(reports)
+    check(after['playing'] == 0 and after['pos'] > before['dur'] - 0.2, f"growing: ends where it was opened: {after['pos']:.2f} of {before['dur']:.2f}")
+    check(again['dur'] > before['dur'] + 0.5, f"growing: opened again it is longer: {before['dur']:.2f}, {again['dur']:.2f}")
+    check(all(s['backend'] == 'native' for s in samples if s['session_epoch']), 'growing: plays on the native route')
 elif case == 'pending':
     _, reports, _ = run(case, media, f'report@100,layout:0@1,open:{media}@50,report@1,report@3000', WAM_TEST_OPEN_DELAY_MS='1500')
     rows = windows(reports)
@@ -319,6 +418,14 @@ elif case == 'm2ts_audio':
     check(windows(reports)[0]['native'] and len(labels) == 2 and
           'French' in labels[1] and all('Stereo' in text for text in labels),
           f'M2TS lists both audio languages and their channel counts: {labels}')
+    # ffmpeg's own Blu-ray mode calls AAC private data, without a name. That
+    # played natively without sound and without a word; mpv finds the sound.
+    private = root / 'private.m2ts'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(stream), '-map', '0:v', '-map', '0:a:0', '-c', 'copy',
+                    '-mpegts_m2ts_mode', '1', '-f', 'mpegts', str(private)], check=True, timeout=60)
+    _, reports, _ = run(case + '-private', private, 'await:0:playing@1,report@300', ms=9000)
+    check(not windows(reports)[0]['native'] and len(of(reports, 'test_audio')[0]['labels']) == 1 and windows(reports)[0]['playing'] == 1,
+          f"AAC as private data plays in mpv, with its sound: {of(reports, 'test_audio')[0]['labels']}")
 elif case == 'same_source_subdrop':
     _, reports, _ = run(case, media, f'drop:0:{media}|{root}/cue.srt@1600,report@1800,'
                         f'load:0:{fallback}@10,report@1600')
@@ -509,6 +616,19 @@ elif case == 'interfacecost':
     last = ledger(reports)[-1]
     print(last, flush=True)
     check(last['peak'] < 200, f'The controls over a playing video cost no GPU memory: {last}')
+    # Qt keeps every letter it has drawn while its font is in use: without the
+    # renewals in Main.qml's subtitle layer these 4,300 cost 150 MB and more.
+    (root / 'letters.srt').write_text('\n'.join(
+        f"{i + 1}\n00:00:{1 + i * .08:06.3f} --> 00:00:{1.07 + i * .08:06.3f}\n".replace('.', ',')
+        + ''.join(chr(0x4E00 + 4 * (36 * i + k)) for k in range(36)) + '\n' for i in range(120)))
+    home = root / 'letters-home'
+    (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
+    (home / 'Library/Application Support/WAM/state.tsv').write_text('subtitle_scale 300\n')
+    _, reports, _ = run(case + '-letters', media, f'controls:0:0@900,ledger@1,subsload:0:{root}/letters.srt@1,ledger@12000',
+                        ms=16000, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
+    first, last = ledger(reports)
+    print(first, last, flush=True)
+    check(last['peak'] - first['footprint'] < 100, f'The letters of 120 Chinese lines are let go again: {first} {last}')
     # The edge that keeps a subtitle readable on a white shot is a point wide,
     # which is two pixels on a Retina display.
     picture = root / case / 'subtitle.png'
@@ -540,6 +660,15 @@ elif case == 'fonts':
     seen = of(reports, 'test_fonts')[-1]
     print(seen, flush=True)
     check(seen['texts'] > 100 and not seen['plain'], f'Every text has the lighter weight: {seen}')
+elif case == 'mpvpace':
+    # mpv hands a picture over long before it is due. The interface once waited for
+    # it, and moved at the film's rate: 33 ms from one redraw to the next here.
+    _, reports, _ = run(case, fallback, 'await:0:settled@1,controls:0:1@500,layout:0@300,frames:0@1,'
+                        'drag:0:transport:0.01:0.1:2000@1,frames:0@2200,layout:0@1', ms=8000, WAM_TEST_GEOMETRY='800x450+2400+1000')
+    check(len({bar['x'] for bar in layout(reports, 'transport')}) == 2, 'The bar follows the pointer')
+    gaps = sorted(us / 1000 for us in of(reports, 'test_frames')[-1]['gap'][1:])
+    print(f'{len(gaps)} redraws, {gaps[len(gaps) // 2]:.1f} ms apart', flush=True)
+    check(len(gaps) > 60 and gaps[len(gaps) // 2] < 25, 'The controls move smoothly over an mpv picture')
 elif case == 'idle':
     # Qt's own display link would wake the process at every refresh.
     ledger = lambda reports: of(reports, 'test_ledger')
@@ -569,11 +698,12 @@ elif case == 'jobclose':
     srt = root / 'jobclose.srt'
     srt.write_text('good old captions')
     _, reports, _ = run(case, source, f'captions:0:{srt}@1500,close:0@1500,report@500,jobdialog:0:Return@50,report@800,'
-                        f'close:0@50,report@500,grab:0:{root}/jobclose.png@1,jobdialog:0:stop@50,report@1200',
+                        f'close:0@50,report@500,grab:0:{root}/jobclose.png@1,fonts@1,jobdialog:0:stop@50,report@1200',
                         ms=9000, WAM_TEST_JOB_PROMPT=1, **tools)
     check(counts(reports) == [1, 1, 1, 0], 'Only Stop closes the window')
     check(dialogs(reports) == [1, 0, 1], 'Closing asks, and Return keeps the job')
     check(job_stopped(pid) and srt.read_text() == 'good old captions', 'Stop ends the job and keeps the old captions')
+    check(not of(reports, 'test_fonts')[0]['plain'], f"The question has the weights of the rest: {of(reports, 'test_fonts')}")
     # Nobody answers a scripted launch: it never asks.
     pid, tools = job_tools('jobclose-scripted')
     _, reports, _ = run('jobclose-scripted', source, f'captions:0:{root}/scripted.srt@1500,close:0@1500,report@1200',
@@ -982,10 +1112,35 @@ elif case == 'cutfilm':
             seen.append('red green blue'.split()[colour.index(max(colour))])
         check(seen == ['green', 'blue', 'green'], f'{kind}: shows the film from the cut on: {seen}')
         check(windows(reports)[-1]['playing'] == 1 and windows(reports)[-1]['pos'] > 0.5, f'{kind}: plays on from there')
+elif case == 'pastsound':
+    # Eight seconds of sound under twelve of picture (with over five seconds
+    # less, mpv plays a film). All twelve can be reached and played, with a loop
+    # in the silent part too, and the sound comes back.
+    for kind in ('mp4', 'mkv', 'ts'):
+        film = root / f'pastsound.{kind}'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=12',
+                        '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000:duration=8', '-c:v', 'libx264', '-preset', 'veryfast',
+                        '-g', '60', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(film)], check=True, timeout=60)
+        script = ('await:0:settled@1,gototime:0:7.5@300,pause:0@1300,report@1500,play:0@1,report@700,gototime:0:9@1,report@700,pause:0@1,gototime:0:10@300,report@500,play:0@1,report@700,'
+                  'gototime:0:2@1,report@700,pause:0@1,gototime:0:9@300,key:0:L@300,gototime:0:10@300,action:0:setLoopPoint@300,'
+                  'gototime:0:9.5@300,play:0@300,report@1700,report@900,key:0:L@1,gototime:0:11@1,report@2500,play:0@1,report@700,quit@1')
+        _, reports, samples = run(f'{case}-{kind}', film, script, ms=30000)
+        check(all(s['backend'] == 'native' for s in samples if s['session_epoch']), f'{kind}: plays on the native route')
+        rows = [(round(r['pos'], 2), r['playing']) for r in windows(reports)]
+        print(kind, rows, flush=True)
+        stopped, resumed, clicked, paused, played, heard, loop, later, ended, again = rows
+        check(8 < stopped[0] < resumed[0] and not stopped[1] and resumed[1], f'{kind}: after a pause in the silent part Play goes on: {stopped} {resumed}')
+        check(9 < clicked[0] < 10.5 and clicked[1], f'{kind}: a click in the silent part plays on there: {clicked}')
+        check(abs(paused[0] - 10) < 0.05 and not paused[1], f'{kind}: paused, a seek rests there: {paused}')
+        check(10.2 < played[0] < 11.5 and played[1], f'{kind}: and Play goes on: {played}')
+        check(2 < heard[0] < 3.5 and heard[1], f'{kind}: back in the sound it plays: {heard}')
+        check(8.9 < loop[0] < 10.1 and 8.9 < later[0] < 10.1 and loop[1] and later[1], f'{kind}: a loop runs in the silent part: {loop} {later}')
+        check(ended[0] > 11.9 and not ended[1], f'{kind}: it plays to the end of the picture: {ended}')
+        check(again[0] < 1.5 and again[1], f'{kind}: after the end, Play begins at the start: {again}')
 elif case == 'atendlengths':
     # Every reader, with sound shorter and longer than the picture. Played to
     # the end a file ends, with its last picture on screen. After a skip to the
-    # end, paused, Space plays from the start, except with a second left to play.
+    # end, paused, Space plays from the start, except with a second of sound left.
     # Lengths and containers matter here: each reader states them its own way.
     clips = root / 'lengths'
     shutil.rmtree(clips, ignore_errors=True)
@@ -1021,8 +1176,8 @@ elif case == 'atendlengths':
                                     check=True, capture_output=True, timeout=60).stdout
             check(colour[0] > 200 and colour[1] < 60, f'{kind} {ms:+d} ms: the last picture is on screen: {list(colour)}')
             check(rest['playing'] == 0 and rest['pos'] > 2.9, f'{kind} {ms:+d} ms: rests near the end: {position(rest)}')
-            # With a second left, a report that comes late finds it played out.
-            check(again['playing'] == 1 and again['pos'] < 2 or abs(ms) == 1000 and (again['playing'] == 1 or again['pos'] > rest['pos'] + 0.5),
+            # With a second of sound left, a report that comes late finds it played out.
+            check(again['playing'] == 1 and again['pos'] < 2 or ms == 1000 and (again['playing'] == 1 or again['pos'] > rest['pos'] + 0.5),
                   f'{kind} {ms:+d} ms: Space plays: {position(rest)} -> {position(again)}')
 elif case == 'subdelay':
     # A cue at 2-3 s: X x10 shows it at 3-4 s, Z x20 at 1-2 s, on both routes.
@@ -2371,8 +2526,9 @@ elif case == 'stagekeys':
                         # Go to Time open: Escape closes it wherever the focus is.
                         'action:0:goToTime@300,layout:0@100,' + click + 'press:0:Escape@1,press:0:Escape@300,layout:0@300,'
                         'press:0:M@1,await:0:muted=true@1,quit@1', ms=240000, WAM_TEST_GEOMETRY='900x506+2400+1000')
-    focus = [f['objectName'] for f in of(reports, 'test_focus')]
-    check(focus == ['timeline', 'videoStage', 'timeline', 'videoStage', 'timeline'], f'focus goes back to the picture: {focus}')
+    focus = of(reports, 'test_focus')
+    check([f['objectName'] for f in focus] == ['timeline', 'videoStage', 'timeline', 'videoStage', 'timeline'],
+          f'focus goes back to the picture: {[{k: f[k] for k in ("objectName", "type", "chrome", "transportOpacity")} for f in focus]}')
     sheet = [r['visible'] for r in layout(reports, 'goToTimeSheet')]
     check(sheet == [1, 0], f'Escape closes Go to Time: {sheet}')
 elif case == 'pinch':

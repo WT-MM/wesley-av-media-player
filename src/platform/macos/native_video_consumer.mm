@@ -732,7 +732,10 @@ struct NativeVideoConsumer::Impl {
     if (failure == NativeVideoConsumerFailure::None) {
       failure = value;
       try {
-        failureText = message;
+        // A decoder knows why better than this gate does.
+        const bool decoderSaid = value == NativeVideoConsumerFailure::Decoder &&
+                                 error != nullptr && !error->empty();
+        failureText = decoderSaid ? error->c_str() : message;
       } catch (...) {
         // Recording the gate name must never change the latched failure. An
         // allocation refusal here costs the diagnostic, not the fail-closed
@@ -1202,6 +1205,7 @@ struct NativeVideoConsumer::Impl {
     heldFrame.reset();
     ++submittedFrames;
     submittedGeneration = generation;
+    submittedEnd = *intervalEnd;
     nextFrameSequence =
         submittedSequence.value == std::numeric_limits<std::uint64_t>::max()
             ? NativeTrackedFrameSequence{}
@@ -1211,6 +1215,8 @@ struct NativeVideoConsumer::Impl {
 
   [[nodiscard]] PumpStatus pumpPresentation(bool endOfStream,
                                             std::string* error) {
+    std::string unasked;  // what goes wrong is logged all the same
+    if (error == nullptr) error = &unasked;
     const PumpStatus event = consumeOutputEvent();
     if (event == PumpStatus::Failed ||
         event == PumpStatus::MatchedFrameFailure ||
@@ -1329,6 +1335,7 @@ struct NativeVideoConsumer::Impl {
   std::uint64_t submittedFrames{0};
   // The generation of the last submitted frame.
   std::uint64_t submittedGeneration{0};
+  MediaTime submittedEnd{};
   std::uint64_t drawnFrames{0};
   media::MediaTime firstDrawPts{};
   std::uint64_t discardedPrerollFrames{0};
@@ -2021,7 +2028,8 @@ media::NativeMediaConsumeResult NativeVideoConsumer::trySample(
   impl.captions.notePicture(sample);
 
   switch (impl.decoder.submitCMSampleBuffer(nativeSample, sample.generation,
-                                             error, sample.neverShown)) {
+                                             error, sample.neverShown,
+                                             sample.discontinuity)) {
   case VideoDecodeSubmitResult::Backpressure:
     return media::NativeMediaConsumeResult::Backpressure;
   case VideoDecodeSubmitResult::Rejected:
@@ -2515,6 +2523,12 @@ std::uint64_t NativeVideoConsumer::nextDueHostTicks() const noexcept {
   return impl_ == nullptr
              ? 0
              : (impl_->nextDue ? impl_->nextDue->hostTicks : 0);
+}
+
+media::MediaTime NativeVideoConsumer::lastPictureEnd() const noexcept {
+  return impl_ != nullptr && impl_->submittedGeneration == impl_->generation
+             ? impl_->submittedEnd
+             : media::MediaTime{};
 }
 
 NativeVideoConsumerFacts NativeVideoConsumer::facts() const noexcept {
