@@ -830,7 +830,8 @@ constexpr Verb kVerbs[] = {
        if (quick == nullptr) return;
        const QString path = c.tail(2);
        const bool saved = macos_window_chrome::captureWindowToFile(quick, path);
-       Report(QLatin1StringView("VIDEOGRAB")).add("idx", c.index()).add("saved", saved).add("path", path);
+       Report(QLatin1StringView("VIDEOGRAB")).add("idx", c.index()).add("saved", saved).add("path", path)
+           .add("exposed", quick->isExposed());
      }},
     // mute:<i>: the Mute command.
     {QLatin1StringView("mute"), [](const VerbContext &c) { triggerAction(c, QStringLiteral("mute")); }},
@@ -1065,7 +1066,8 @@ constexpr Verb kVerbs[] = {
        };
        if (auto *timing = static_cast<Timing *>(quick->findChild<QObject *>(QStringLiteral("testFrameTiming")))) {
          Report(QLatin1StringView("FRAMES")).add("idx", c.index()).add("count", int(timing->cost.size()))
-             .add("cost", QStringLiteral("-"), timing->cost).add("gap", QStringLiteral("-"), timing->gap);
+             .add("cost", QStringLiteral("-"), timing->cost).add("gap", QStringLiteral("-"), timing->gap)
+             .add("exposed", quick->isExposed());
          timing->cost = timing->gap = {};
          return;
        }

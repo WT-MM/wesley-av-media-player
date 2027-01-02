@@ -56,6 +56,9 @@ def run(name, source, script, ms=6500, expect=0, home=None, interval=100, **extr
     samples = [r for r in wam_launch.records((out/'samples.jsonl').read_text()) if r['record'] == 'playback_sample'] \
         if (out/'samples.jsonl').exists() else []
     print(name, json.dumps(of(reports, 'test_window')), 'log=' + str(out/'stderr.log'), flush=True)
+    # Qt does not draw a window that other windows cover, while its video goes on.
+    check(not [r for r in of(reports, 'test_videograb', saved=1) + of(reports, 'test_frames') if not r['exposed']],
+          f'{name}: the window was covered, so what it shows is old')
     check(not of(reports, 'test_await', reached=0), f"{name} never reached {of(reports, 'test_await', reached=0)}")
     for action, condition, seconds, limit in noticed_waits(reports):
         print(f'{name}: {action} -> {condition} took {seconds:.2f} s (limit {limit} s)', flush=True)
