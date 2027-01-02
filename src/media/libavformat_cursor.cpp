@@ -977,9 +977,13 @@ void LibavformatCursor::keepOnly(unsigned stream,
         i == stream || i == other ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
 }
 std::uint64_t LibavformatCursor::trackNumber(unsigned i) const noexcept {
-  for (unsigned each = 0; each < streamCount(); ++each)
-    if (impl_->format->streams[each]->id <= 0)
+  for (unsigned each = 0; each < streamCount(); ++each) {
+    const auto &s = *impl_->format->streams[each];
+    const auto type = s.codecpar->codec_type;
+    if (s.id <= 0 && (type == AVMEDIA_TYPE_AUDIO || (type == AVMEDIA_TYPE_VIDEO &&
+                                                     !(s.disposition & AV_DISPOSITION_ATTACHED_PIC))))
       return i + 1U;
+  }
   return i < streamCount() ? static_cast<std::uint64_t>(impl_->format->streams[i]->id) : 0;
 }
 FileIdentity LibavformatCursor::identity() const noexcept {

@@ -108,12 +108,15 @@ std::vector<PlayerController::MpvTrack> PlayerController::mpvTracks() const {
       if (const auto index = field("ff-index").toLongLong(&known); known && index >= 0)
         track.index = index;
       track.number = field("src-id").toULongLong();
-      numbered = numbered && track.number != 0;
+      if (track.number == 0 && (track.type == QLatin1String("audio") ||
+                                (track.type == QLatin1String("video") && !yes("albumart"))))
+        numbered = false;
     }
     tracks.push_back(std::move(track));
   }
   // LibavformatCursor::trackNumber's rule: a container that counts from 0, or
-  // not at all, has no numbers of its own.
+  // not at all, has no numbers of its own. Cover art never has one, nor have the
+  // closed captions that mpv lists when it meets the first.
   if (!numbered)
     for (MpvTrack &track : tracks)
       track.number = track.index ? static_cast<std::uint64_t>(*track.index) + 1U : 0U;

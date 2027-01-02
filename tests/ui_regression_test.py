@@ -92,6 +92,17 @@ def noticed_waits(reports):
                 waits.append((action, condition, (r['at'] - at) / 1000, SUBTITLE_SECONDS if subtitle else REOPEN_SECONDS))
     return waits
 
+def with_late_caption(clip):
+    """Its picture as an H.264 stream with closed captions ("HI") from the 60th
+    frame on. Nothing says so before: no caption source exists on the first frame."""
+    import re
+    raw = subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(clip), '-t', '8', '-map', '0:v',
+                                   '-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb,h264_metadata=aud=insert',
+                                   '-f', 'h264', '-'])
+    at = list(re.finditer(bytes.fromhex('00000109'), raw))[59].end() + 1
+    payload = bytes.fromhex('b50031') + b'GA94' + bytes.fromhex('034300fc9420fcc849fc942fff')
+    return raw[:at] + bytes.fromhex('0000010604') + bytes([len(payload)]) + payload + bytes([0x80]) + raw[at:]
+
 def of(reports, record, **match):
     return [r for r in reports if r.get('record') == record and all(r.get(k) == v for k, v in match.items())]
 
@@ -366,17 +377,9 @@ elif case == 'external_subtitle_memory':
     check(of(gone, 'test_subtitles')[0]['text'] == 'A subtitle near the bottom',
           "A remembered file that is gone leaves the movie's own default")
 elif case == 'late_cc_memory':
-    import re
-    # Insert one A/53 SEI into the 60th picture. No caption source exists on the first frame.
-    raw = subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(media), '-t', '8',
-                                   '-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb,h264_metadata=aud=insert',
-                                   '-f', 'h264', '-'])
-    at = list(re.finditer(bytes.fromhex('00000109'), raw))[59].end() + 1
-    payload = bytes.fromhex('b50031') + b'GA94' + bytes.fromhex('034300fc9420fcc849fc942fff')
-    sei = bytes.fromhex('0000010604') + bytes([len(payload)]) + payload + bytes([0x80])
     clip = root / 'late.mp4'
     subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-r', '30', '-f', 'h264', '-i', '-',
-                    '-c', 'copy', str(clip)], input=raw[:at] + sei + raw[at:], check=True)
+                    '-c', 'copy', str(clip)], input=with_late_caption(media), check=True)
     home = root / 'late-cc-home'
     shutil.rmtree(home, ignore_errors=True)
     # Playing comes well before the captions, which start two seconds in.
@@ -1640,6 +1643,24 @@ elif case == 'trackids':
         (make('sound-first.avi', (1, 0, 2), '-c:v', 'mpeg4', '-c:a', 'mp3'), {1: 440, 3: 880}, [], None),
         (make('plain.wmv', (0, 1, 2), '-c:v', 'wmv2', '-c:a', 'wmav2'), {2: 440, 3: 880}, [], 'mpv'),
         (make('plain.mpg', (0, 1, 2), '-c:v', 'mpeg2video', '-c:a', 'mp2'), {448: 440, 449: 880}, [], None)]
+    # Cover art has no number, nor have the closed captions that mpv lists when it
+    # meets the first. Neither says anything about the other tracks.
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=red:size=64x64', '-frames:v', '1', str(folder / 'cover.png')],
+                   check=True, timeout=60)
+    for name, source, maps in (('cover.mp4', ['-i', str(folder / 'cover.png')], ['-map', '1:0', '-map', '1:1', '-map', '1:2', '-map', '0', '-disposition:v:1', 'attached_pic']),
+                               ('captions.mp4', ['-r', '30', '-f', 'h264', '-i', '-'], ['-map', '1:0', '-map', '0', '-map', '1:2'])):
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', *source, '-t', '8', '-i', str(folder / 'odd.mp4'), *maps, '-c', 'copy', *ids, str(folder / name)],
+                       input=with_late_caption(folder / 'odd.mp4'), check=True, timeout=60)
+        clips.append((folder / name, {7: 440, 5: 880}, [], 'native'))
+    # FFmpeg cannot write a cover into a fragmented MP4; other tools put it in moov.
+    def box(data, name, start=0):
+        at = data.index(name, start) - 4
+        return at, at + int.from_bytes(data[at:at + 4], 'big')
+    covered, plain = (folder / 'cover.mp4').read_bytes(), (folder / 'odd-fragmented.mp4').read_bytes()
+    udta, moov = covered[slice(*box(covered, b'udta', box(covered, b'moov')[0]))], box(plain, b'moov')
+    (folder / 'cover-fragmented.mp4').write_bytes(plain[:moov[0]] + (moov[1] - moov[0] + len(udta)).to_bytes(4, 'big') +
+                                                  plain[moov[0] + 4:moov[1]] + udta + plain[moov[1]:])
+    clips.append((folder / 'cover-fragmented.mp4', {7: 440, 5: 880}, [], 'native'))
     for clip, tones, left_out, opens in clips:
         home = root / f'trackids-home-{clip.name}'
         shutil.rmtree(home, ignore_errors=True)
@@ -1647,6 +1668,8 @@ elif case == 'trackids':
         name, heard = clip.name, set()
         opened = 'await:0:playing@1,await:0:settled@1,'
         take = 'nativefail:0@1,await:0:nativeRoute=false@1,await:0:playing@1,await:0:settled@1,'
+        if name == 'captions.mp4':
+            take += 'await:0:subtitleTracks=1@1,'
         def numbers(what, script):
             """The track that plays at each report. Every list must name tracks as this file does."""
             _, reports, _ = run(f'{case}-{name}-{what}', clip, script + 'quit@1', ms=240000, home=home)
