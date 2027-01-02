@@ -366,6 +366,9 @@ struct MediaSourceDescriptor {
   std::optional<MediaTrackId> selectedVideo;
   std::optional<MediaTrackId> selectedAudio;
   std::optional<MediaTrackId> selectedSubtitle;
+  // The program_number of a transport stream's program that these tracks are
+  // of; 0 in any other container.
+  std::uint16_t program{0};
 
   friend bool operator==(const MediaSourceDescriptor&,
                          const MediaSourceDescriptor&) = default;

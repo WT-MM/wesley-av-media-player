@@ -421,6 +421,8 @@ public:
   [[nodiscard]] std::uint64_t audioTrackNativeId(int index) const;
   // The playing audio track for FFmpeg (AudioTrackInfo::stream).
   [[nodiscard]] std::string activeAudioStream() const;
+  // The program_number of the transport stream's program that plays, or 0.
+  [[nodiscard]] int playingProgram() const;
   // What the per-file memory keeps for the current file right now (the
   // window stores it on fileMemoryChanged).
   [[nodiscard]] ::wam::FileMemory fileMemory() const;

@@ -2582,6 +2582,7 @@ bool PlayerController::refuseUnexportable() {
   edits.in_seconds = trim_in_;
   edits.out_seconds = trim_out_;
   edits.audio_stream = activeAudioStream();
+  edits.program = playingProgram();
   return edits;
 }
 

@@ -72,7 +72,22 @@ std::uint64_t PlayerController::audioTrackNativeId(int index) const {
 
 std::string PlayerController::activeAudioStream() const {
   const auto at = static_cast<std::size_t>(active_audio_track_);
-  return at < audio_tracks_.size() ? audio_tracks_[at].stream : ::wam::EditOptions{}.audio_stream;
+  if (at < audio_tracks_.size())
+    return audio_tracks_[at].stream;
+  const int program = playingProgram();
+  return (program > 0 ? "p:" + std::to_string(program) + ":" : std::string()) + ::wam::EditOptions{}.audio_stream;
+}
+
+int PlayerController::playingProgram() const {
+  if (nativeRouteActive()) {
+    const auto descriptor = native_->mediaDescriptor();
+    return descriptor ? descriptor->program : 0;
+  }
+  if (!engineReady())
+    return 0;
+  const auto of = [this](const char *track) { return static_cast<int>(mpv_.intProperty(track).value_or(0)); };
+  const int program = of("current-tracks/video/program-id");
+  return program > 0 ? program : of("current-tracks/audio/program-id");
 }
 
 bool PlayerController::audioTrackSwitching() const {

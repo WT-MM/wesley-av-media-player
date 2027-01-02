@@ -1969,6 +1969,7 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
     // --- descriptor --------------------------------------------------------
     auto descriptor = std::make_shared<MediaSourceDescriptor>();
     descriptor->duration = duration;
+    descriptor->program = state->programNumber;
     descriptor->inventory = inventory;
 
     if (state->video.codec == MediaCodec::Mpeg2Video) {

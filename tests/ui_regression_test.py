@@ -1598,14 +1598,16 @@ elif case == 'audiotracks':
 elif case == 'righttrack':
     # FFmpeg and mpv count audio tracks that the native list leaves out. An
     # export, captions and mpv when it takes over get the one that plays: each
-    # track has its own tone, and the whisper here keeps what it was given.
+    # track has its own tone, and the whisper here keeps what it was given. So
+    # with the pictures of a recording of several channels: red, then blue.
     import array
     folder = root / 'righttrack'
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir()
     def make(name, order, *args):
         tones = sum((['-f', 'lavfi', '-i', f'sine=frequency={f}:sample_rate=48000:duration=20'] for f in (440, 880, 1320)), [])
-        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=20', *tones,
+        red, blue = (['-f', 'lavfi', '-i', f'color={name}:size=320x180:rate=30:duration=20'] for name in ('red', 'blue'))
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', *red, *tones, *blue,
                         *sum((['-map', str(i)] for i in order), []), '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30',
                         '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac', '2', *args, str(folder / name)], check=True, timeout=120)
         return folder / name
@@ -1614,18 +1616,30 @@ elif case == 'righttrack':
                              check=True, capture_output=True, timeout=60).stdout
         wave = array.array('h', raw)
         return round(sum(x < 0 <= y for x, y in zip(wave, wave[1:])) / (len(wave) / 8000) / 440) * 440
+    def picture(path):
+        red, _, blue = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(path), '-vf', 'scale=1:1', '-frames:v', '1', '-f', 'rawvideo',
+                                       '-pix_fmt', 'rgb24', '-'], check=True, capture_output=True, timeout=60).stdout
+        return 'red' if red > blue else 'blue'
     dts = ['-c:a:0', 'dca', '-strict', '-2']
     off = make('disabled-first.mkv', (0, 1, 2, 3), '-write_crc32', '0')
     # Its FlagLacing (0x9C) of 0, which FFmpeg writes for each track, becomes FlagEnabled (0xB9).
     head, sound, rest = off.read_bytes().partition(b'A_AAC')
     before, flag, after = head.rpartition(b'\x9c\x81\x00')
     off.write_bytes(before + b'\xb9\x81\x00' + after + sound + rest)
+    channels = '-program', 'title=First:st=0:st=1', '-program', 'title=Second:st=2:st=3:st=4'
+    late = make('first-is-late.ts', (0, 1, 4, 2, 3), *channels)
+    # Recorded from where the second channel's table comes before the first's.
+    packets = [late.read_bytes()[at:at + 188] for at in range(0, late.stat().st_size, 188)]
+    del packets[next(at for at, packet in enumerate(packets) if packet[1] & 31 == 0x10 and packet[2] == 0)]
+    late.write_bytes(b''.join(packets))
     clips = [  # The tones of the tracks the native list has.
         (make('dts-first.m2ts', (0, 1, 2), *dts, '-c:a:1', 'ac3', '-f', 'mpegts', '-mpegts_m2ts_mode', '1'), [880]),
         # AVFoundation leaves the DTS track out.
         (make('dts-first.mp4', (0, 1, 2, 3), *dts, '-disposition:a:1', 'default'), [880, 1320]),
         (off, [880, 1320]),
         (make('radio-first.ts', (1, 0, 2), '-program', 'title=Radio:st=0', '-program', 'title=TV:st=1:st=2'), [880]),
+        # The native engine does not know the first channel's sound.
+        (make('second-channel.ts', (0, 1, 4, 2, 3), *dts, *channels), [880, 1320]), (late, [440]),
         (make('sound-first.mkv', (1, 0, 2)), [440, 880]),
         (make('odd-numbers.mp4', (0, 1, 2), '-use_stream_ids_as_track_ids', '1', '-streamid', '0:7', '-streamid', '1:3',
               '-streamid', '2:5', '-movflags', 'frag_keyframe+empty_moov+default_base_moof'), [440, 880])]
@@ -1642,16 +1656,22 @@ elif case == 'righttrack':
         # On the last of its tracks; paused, as the clip is short.
         choose = 'stagekey:0:A@1,await:0:activeAudioTrack=1@1,await:0:settled@1,' if len(tones) > 1 else ''
         take = 'nativefail:0@1,await:0:nativeRoute=false@1,await:0:settled@1,report@500,'
+        (out / 'shots').mkdir()
         _, reports, samples = run(f'{case}-{clip.name}', clip, 'await:0:playing@1,await:0:settled@1,' + choose + 'await:0:playing@1500,'
-                                  f'pause:0@1,report@300,export:0:{out}/native.mp4@1,await:0:exporting=false@300,captions:0:{out}/heard.srt@1,'
-                                  f'await:0:captioning=false@300,{take}export:0:{out}/mpv.mp4@1,await:0:exporting=false@300,quit@1',
+                                  f'pause:0@1,report@300,action:0:saveScreenshot@1,export:0:{out}/native.mp4@1,await:0:exporting=false@300,captions:0:{out}/heard.srt@1,'
+                                  f'await:0:captioning=false@300,{take}action:0:saveScreenshot@1,export:0:{out}/mpv.mp4@1,await:0:exporting=false@300,quit@1',
                                   ms=240000, home=home, WAM_FFMPEG=a.ffmpeg, WAM_WHISPER_CLI=out / 'whisper-cli', WAM_WHISPER_MODEL=out / 'model.bin',
-                                  WAM_TEST_CAPTION_METRICS=1, WAM_TEST_CAPTION_ENGINE='whisper')
+                                  WAM_TEST_SCREENSHOT_DIR=out / 'shots', WAM_TEST_CAPTION_METRICS=1, WAM_TEST_CAPTION_ENGINE='whisper')
         listed, after = of(reports, 'test_audio')
+        shown = 'blue' if clip.name == 'second-channel.ts' else 'red'
+        seen = {use: picture(file) for use, file in (('export', out / 'native.mp4'), ('export on mpv', out / 'mpv.mp4'),
+                                                     *zip(('screen', 'screen on mpv'), sorted((out / 'shots').glob('*.png'), key=lambda f: f.stat().st_mtime_ns)))}
+        print(f'{clip.name}: shows {shown}; {seen}', flush=True)
         heard = {use: tone(out / file) for use, file in (('export', 'native.mp4'), ('captions', 'heard.wav'), ('export on mpv', 'mpv.mp4'))}
         print(f"{clip.name}: on {tones[-1]} Hz, track {listed['active'] + 1} of {listed['labels']}; then mpv's {after['active'] + 1} of "
               f"{after['labels']}; {heard}", flush=True)
         check(listed['count'] == len(tones) and listed['active'] == len(tones) - 1, f'{clip.name}: the native list and choice: {listed}')
+        check(len(seen) == 4 and set(seen.values()) == {shown}, f'{clip.name}: shows {shown}: {seen}')
         check(set(heard.values()) == {tones[-1]}, f'{clip.name}: plays {tones[-1]} Hz: {heard}')
         number = listed['ids'][listed['active']]
         check(number and after['ids'][after['active']] == number, f'{clip.name}: mpv goes on with track {number}: {after}')

@@ -652,6 +652,13 @@ std::string cropFilter(const CropRect& crop) {
   return filter.str();
 }
 
+namespace {
+// FFmpeg's name for "the source's streams of this kind", which follows it.
+std::string sourceStreams(const EditOptions& o) {
+  return o.program > 0 ? "0:p:" + std::to_string(o.program) + ":" : "0:";
+}
+}  // namespace
+
 ProcessCommand inspectExportProcess(const std::filesystem::path& ffmpeg,
                                     const EditOptions& o) {
   // Lists the video packets from the keyframe before In up to In, without
@@ -665,19 +672,21 @@ ProcessCommand inspectExportProcess(const std::filesystem::path& ffmpeg,
   // With nothing to map, FFmpeg would list a song's cover, which has one time.
   command.arguments.insert(command.arguments.end(),
                            {"-t", "0.001", "-i", pathArgument(o.input), "-map",
-                            "0:V:0?", "-map", "0:a:0?", "-c", "copy", "-f",
+                            sourceStreams(o) + "V:0?", "-map",
+                            sourceStreams(o) + "a:0?", "-c", "copy", "-f",
                             "framecrc", "-"});
   return command;
 }
 
-ExportSource parseExportSource(const std::string& printed) {
+ExportSource parseExportSource(const std::string& printed, int program) {
   ExportSource source;
   // "#tb 0: 1/600", then one "stream, dts, pts, duration, size, crc" line per
   // packet. In is time zero.
   long tb_num = 0, tb_den = 0;
   std::optional<long long> first, shown;
   // Before that, "  Stream #0:3[0x4](eng): Subtitle: mov_text (tx3g / ...)"
-  // for each track, up to the description of the output.
+  // for each track, up to the description of the output. In a transport stream
+  // "  Program 2 " comes before those of that program.
   bool input = true;
   const auto keep = [](std::vector<ExportSource::Track>& tracks, int index,
                        const std::string& line, std::size_t codec) {
@@ -690,8 +699,10 @@ ExportSource parseExportSource(const std::string& printed) {
   std::istringstream lines(printed);
   for (std::string line; std::getline(lines, line);) {
     if (line.starts_with("Input #0, mov,")) source.indexed = true;
-    if (line.starts_with("Output #")) input = false;
     int index = 0;
+    if (program > 0 && std::sscanf(line.c_str(), " Program %d", &index) == 1)
+      input = index == program;
+    if (line.starts_with("Output #") || (program > 0 && line.starts_with("  No Program"))) input = false;
     if (input && std::sscanf(line.c_str(), " Stream #0:%d", &index) == 1) {
       if (const auto at = line.find(": Audio: "); at != std::string::npos)
         keep(source.audio, index, line, at + 9);
@@ -885,7 +896,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     // through it. `-filter_complex` and `-filter:v` are mutually exclusive,
     // which is why this branch builds the whole chain itself.
     std::ostringstream chain;
-    chain << "[0:V:0]" << pictureTiming(window, lead, speed);
+    chain << '[' << sourceStreams(o) << "V:0]" << pictureTiming(window, lead, speed);
     chain << pictureShape(o) << pictureRetime(lead, speed) << ','
           << "fps=" << kGifFramesPerSecond << ":start_time=0,"
           // Scale AFTER the crop, never before: cropping a scaled frame would
@@ -904,7 +915,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   }
 
   // V is video without cover art, which MP4 refuses as a picture track.
-  args.insert(args.end(), {"-map", "0:V:0?"});
+  args.insert(args.end(), {"-map", sourceStreams(o) + "V:0?"});
 
   // Chapters keep the source's length and spacing unless FFmpeg cuts them at
   // an output -t, and in MP4 they are a track, so a five second clip of a film
@@ -919,7 +930,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     const auto map = [&args](int index) {
       args.insert(args.end(), {"-map", "0:" + std::to_string(index)});
     };
-    if (source.audio.empty()) args.insert(args.end(), {"-map", "0:a?"});
+    if (source.audio.empty()) args.insert(args.end(), {"-map", sourceStreams(o) + "a?"});
     for (const auto& track : source.audio)
       if (matroskaHoldsAudio(track.codec)) map(track.index);
     std::vector<std::string> subtitle_codecs;
@@ -1395,7 +1406,7 @@ int runExport(const detail::CancellationFlag& cancellation,
     std::string printed;
     runProcessCommand(cancellation, inspectExportProcess(ffmpeg, options),
                       &printed);
-    source = parseExportSource(printed);
+    source = parseExportSource(printed, options.program);
   }
   std::string log;
   StallWatch watch(options.output, options.stall_limit);
