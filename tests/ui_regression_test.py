@@ -190,6 +190,8 @@ elif case == 'midfail':
         name = f'{written.suffix[1:]}-grows'
         growing = root / f'growing{written.suffix}'
         growing.write_bytes(written.read_bytes())
+        # The thread must not look at the samples of an earlier run.
+        (root / f'{case}-{name}' / 'samples.jsonl').unlink(missing_ok=True)
         def grow():
             samples = root / f'{case}-{name}' / 'samples.jsonl'
             while not (samples.exists() and any(r.get('media_seconds') and r['media_seconds'] > 3
@@ -988,10 +990,34 @@ elif case == 'cutfilm':
             seen.append('red green blue'.split()[colour.index(max(colour))])
         check(seen == ['green', 'blue', 'green'], f'{kind}: shows the film from the cut on: {seen}')
         check(windows(reports)[-1]['playing'] == 1 and windows(reports)[-1]['pos'] > 0.5, f'{kind}: plays on from there')
+elif case == 'pastsound':
+    # Eight seconds of sound under twelve of picture (with over five seconds
+    # less, mpv plays a film). All twelve can be reached and played, with a loop
+    # in the silent part too, and the sound comes back.
+    for kind in ('mp4', 'mkv', 'ts'):
+        film = root / f'pastsound.{kind}'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=12',
+                        '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000:duration=8', '-c:v', 'libx264', '-preset', 'veryfast',
+                        '-g', '60', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(film)], check=True, timeout=60)
+        script = ('await:0:settled@1,gototime:0:9@700,report@1,pause:0@300,gototime:0:10@500,report@1,play:0@700,report@1,'
+                  'gototime:0:2@700,report@1,pause:0@300,gototime:0:9@300,key:0:L@300,gototime:0:10@300,action:0:setLoopPoint@300,'
+                  'gototime:0:9.5@300,play:0@1700,report@900,report@1,key:0:L@1,gototime:0:11@2500,report@1,play:0@700,report@1,quit@1')
+        _, reports, samples = run(f'{case}-{kind}', film, script, ms=30000)
+        check(all(s['backend'] == 'native' for s in samples if s['session_epoch']), f'{kind}: plays on the native route')
+        rows = [(round(r['pos'], 2), r['playing']) for r in windows(reports)]
+        print(kind, rows, flush=True)
+        clicked, paused, played, heard, loop, later, ended, again = rows
+        check(9 < clicked[0] < 10.5 and clicked[1], f'{kind}: a click in the silent part plays on there: {clicked}')
+        check(abs(paused[0] - 10) < 0.05 and not paused[1], f'{kind}: paused, a seek rests there: {paused}')
+        check(10.2 < played[0] < 11.5 and played[1], f'{kind}: and Play goes on: {played}')
+        check(2 < heard[0] < 3.5 and heard[1], f'{kind}: back in the sound it plays: {heard}')
+        check(8.9 < loop[0] < 10.1 and 8.9 < later[0] < 10.1 and loop[1] and later[1], f'{kind}: a loop runs in the silent part: {loop} {later}')
+        check(ended[0] > 11.9 and not ended[1], f'{kind}: it plays to the end of the picture: {ended}')
+        check(again[0] < 1.5 and again[1], f'{kind}: after the end, Play begins at the start: {again}')
 elif case == 'atendlengths':
     # Every reader, with sound shorter and longer than the picture. Played to
     # the end a file ends, with its last picture on screen. After a skip to the
-    # end, paused, Space plays from the start, except with a second left to play.
+    # end, paused, Space plays from the start, except with a second of sound left.
     # Lengths and containers matter here: each reader states them its own way.
     clips = root / 'lengths'
     shutil.rmtree(clips, ignore_errors=True)
@@ -1027,8 +1053,8 @@ elif case == 'atendlengths':
                                     check=True, capture_output=True, timeout=60).stdout
             check(colour[0] > 200 and colour[1] < 60, f'{kind} {ms:+d} ms: the last picture is on screen: {list(colour)}')
             check(rest['playing'] == 0 and rest['pos'] > 2.9, f'{kind} {ms:+d} ms: rests near the end: {position(rest)}')
-            # With a second left, a report that comes late finds it played out.
-            check(again['playing'] == 1 and again['pos'] < 2 or abs(ms) == 1000 and (again['playing'] == 1 or again['pos'] > rest['pos'] + 0.5),
+            # With a second of sound left, a report that comes late finds it played out.
+            check(again['playing'] == 1 and again['pos'] < 2 or ms == 1000 and (again['playing'] == 1 or again['pos'] > rest['pos'] + 0.5),
                   f'{kind} {ms:+d} ms: Space plays: {position(rest)} -> {position(again)}')
 elif case == 'subdelay':
     # A cue at 2-3 s: X x10 shows it at 3-4 s, Z x20 at 1-2 s, on both routes.

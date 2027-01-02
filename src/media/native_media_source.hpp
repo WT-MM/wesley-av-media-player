@@ -786,6 +786,12 @@ struct MediaAudioGenerationWindow {
       default;
 };
 
+// The window of a generation that begins at `target` when `sound` has ended by
+// then: it begins there too, and nothing is decoded for it. Nothing while there
+// is still something to hear.
+[[nodiscard]] std::optional<MediaAudioGenerationWindow> audioWindowAfterSound(
+    const MediaTrackDescriptor& sound, MediaTime target) noexcept;
+
 struct MediaSourceOpenOutcome {
   MediaSourceOpenStatus status{MediaSourceOpenStatus::Failed};
   MediaGeneration generation{0};

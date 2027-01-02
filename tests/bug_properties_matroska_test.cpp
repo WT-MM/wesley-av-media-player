@@ -1398,7 +1398,7 @@ void aCutFileIsTheSameUpToItsLastWholeBlock() {
                << last.value << '/' << last.timescale;
       return false;
     }
-    // As far as the app goes: not past the end of a sound that is shorter.
+    // As far as the app goes.
     const MediaTime ceiling = wam::media::presentableSeekCeiling(*part.asset().descriptor());
     const auto milliseconds = static_cast<std::int64_t>(mediaTimeSeconds(ceiling).value_or(0) * 1000);
     for (int i = 0; i < 4 && milliseconds > 1; ++i) {

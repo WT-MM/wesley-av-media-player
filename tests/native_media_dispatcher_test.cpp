@@ -1423,7 +1423,11 @@ int main() {
     d.selectedAudio=audio.id;
     d.tracks.push_back(audio);
     const auto end=presentableSeekCeiling(d);
-    expect(end==MediaTime{3687573,48000}, "seek ceiling includes fractional AAC audio end and ceiling-frame rounding");
+    expect(compareMediaTime(end,MediaTime{77*48000-1,48000})==MediaTimeOrder::Equal,
+           "a seek reaches past a sound that ends first, to the last frame of the silence after it");
+    d.selectedVideo.reset();
+    expect(presentableSeekCeiling(d)==MediaTime{3687573,48000},
+           "sound alone: the seek ceiling includes fractional AAC audio end and ceiling-frame rounding");
   }
 
   checkStopCancellationPreservesRetirementAuthority();

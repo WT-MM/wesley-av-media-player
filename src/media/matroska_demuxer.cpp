@@ -3557,7 +3557,13 @@ MatroskaPlanOutcome MatroskaPreparedAsset::planGeneration(
       }
     }
 
-    if (state.audio) {
+    const MediaTrackDescriptor* const sound =
+        state.audio ? findMediaTrack(*state.descriptor, state.audio->id) : nullptr;
+    if (const auto silent = sound != nullptr && state.video && mode == MediaSeekMode::Accurate
+                                ? audioWindowAfterSound(*sound, target)
+                                : std::nullopt) {
+      plan.audioWindow = *silent;
+    } else if (state.audio) {
       std::optional<MediaTime> presentationStart;
       if (mode == MediaSeekMode::Accurate) {
         presentationStart =
