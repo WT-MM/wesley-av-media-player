@@ -1,6 +1,6 @@
 # App core: the comparison
 
-## Criteria. Written 2027-01-01 21:55, before I read anything of the Blood route's C++ or its numbers
+## Criteria. Written 2027-01-01 21:50, before I read anything of the Blood route's C++ or its numbers
 
 Columns: **A** my version, frozen at 8c2a08fe; **A+** the same with after-freeze.patch; **B** the Blood
 route's C++. A is judged by its own harness (eb90377d, 147 scenes) and, with the patch, by the last one.
