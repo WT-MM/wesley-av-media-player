@@ -506,6 +506,19 @@ elif case == 'interfacecost':
     last = ledger(reports)[-1]
     print(last, flush=True)
     check(last['peak'] < 200, f'The controls over a playing video cost no GPU memory: {last}')
+    # Qt keeps every letter it has drawn while its font is in use: without the
+    # renewals in Main.qml's subtitle layer these 4,300 cost 150 MB and more.
+    (root / 'letters.srt').write_text('\n'.join(
+        f"{i + 1}\n00:00:{1 + i * .08:06.3f} --> 00:00:{1.07 + i * .08:06.3f}\n".replace('.', ',')
+        + ''.join(chr(0x4E00 + 4 * (36 * i + k)) for k in range(36)) + '\n' for i in range(120)))
+    home = root / 'letters-home'
+    (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
+    (home / 'Library/Application Support/WAM/state.tsv').write_text('subtitle_scale 300\n')
+    _, reports, _ = run(case + '-letters', media, f'controls:0:0@900,ledger@1,subsload:0:{root}/letters.srt@1,ledger@12000',
+                        ms=16000, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
+    first, last = ledger(reports)
+    print(first, last, flush=True)
+    check(last['peak'] - first['footprint'] < 100, f'The letters of 120 Chinese lines are let go again: {first} {last}')
     # The edge that keeps a subtitle readable on a white shot is a point wide,
     # which is two pixels on a Retina display.
     picture = root / case / 'subtitle.png'

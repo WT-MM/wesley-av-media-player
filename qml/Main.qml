@@ -2156,6 +2156,25 @@ ApplicationWindow {
             visible: root.controller.hasMedia && subtitleText.text.length > 0
             z: 1
 
+            // Qt keeps a picture of every letter it has drawn for as long as the
+            // font is in use: after a film in Chinese or Japanese 100 MB, in a 4K
+            // window 300. But it keeps those of a font's last four scales only, so
+            // when the letters drawn at one scale would pass 8 MB, the text goes on
+            // at a scale a ten-millionth larger. Measured: 50 to 70 MB.
+            transformOrigin: Item.TopLeft
+            scale: 1 + renewals % 5 * Math.pow(2, -23)
+            property int renewals: 0
+            property var letters: new Set()
+            function keepLettersOf(text) {
+                const size = subtitleText.font.pixelSize * Screen.devicePixelRatio;
+                for (const letter of text)
+                    letters.add(letter);
+                if (letters.size * size * size * 5 <= 8 * 1024 * 1024)
+                    return;
+                letters = new Set(text);
+                ++renewals;
+            }
+
             // The system caption style (Accessibility > Captions), for the
             // parts the user said video may not override; absent keys keep
             // WAM's own look. Bitmap subtitles are pictures and keep theirs.
@@ -2218,6 +2237,7 @@ ApplicationWindow {
                 // a rich-text surface that a subtitle file could inject into.
                 textFormat: Text.PlainText
                 text: root.controller.subtitleText
+                onTextChanged: if (drawsOwnEdge) subtitleLayer.keepLettersOf(text)
                 color: subtitleLayer.captionStyle.color !== undefined ? subtitleLayer.captionStyle.color : "#ffffff"
                 font.pixelSize: Math.max(10, Math.round(Math.min(stage.width, stage.height * 1.6) * 0.032 * subtitleLayer.userScale
                     * (subtitleLayer.captionStyle.scale !== undefined ? subtitleLayer.captionStyle.scale : 1)))
