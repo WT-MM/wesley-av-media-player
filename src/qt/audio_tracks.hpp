@@ -29,7 +29,8 @@ struct AudioTrackInfo {
   // the file gives it. Never its place in this list: FFmpeg and mpv also count
   // tracks that the list leaves out.
   std::string stream;
-  // Which of a transport stream's programs holds it: mpv plays one as well.
+  // Which of a transport stream's programs holds it, as mpv counts them: it
+  // plays one of them as well.
   int program = 0;
   std::string language;
   std::string title;

@@ -220,13 +220,11 @@ std::vector<AudioTrackInfo> transportStreamTracks(const std::filesystem::path &p
     return {};
   // The demuxer's rule: the first program graded Complete, else VideoOnly.
   const ts::ProgramMapTable *chosen = nullptr;
-  int program = 0;
   for (const auto grade : {ts::ProgramGrade::Complete, ts::ProgramGrade::VideoOnly}) {
     for (std::uint8_t i = 0; i < programs->programCount && chosen == nullptr; ++i)
       for (const auto &[pid, table] : parsed)
         if (pid == programs->programs[i].pmtPid && ts::gradeProgram(table) == grade) {
           chosen = &table;
-          program = i;
           break;
         }
     if (chosen != nullptr)
@@ -235,6 +233,10 @@ std::vector<AudioTrackInfo> transportStreamTracks(const std::filesystem::path &p
   std::vector<AudioTrackInfo> result;
   if (chosen == nullptr)
     return result;
+  // mpv counts all that are listed, recorded or not, by their numbers.
+  const auto program = static_cast<int>(std::count_if(
+      programs->programs.begin(), programs->programs.begin() + programs->programCount,
+      [&](const auto &listed) { return listed.programNumber < chosen->programNumber; }));
   for (std::uint8_t i = 0; i < chosen->streamCount && result.size() < kMaximumAudioTracks; ++i) {
     const auto &stream = chosen->streams[i];
     if (stream.kind != media::MediaTrackKind::Audio || stream.codec == media::MediaCodec::Unknown)
