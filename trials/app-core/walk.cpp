@@ -170,6 +170,7 @@ struct Run {
     need(now.repeat == queue.repeat(person.prefs.at_end), "47: the repeat mode");
     need(now.next == (queue.list.nextIndex() >= 0), "48: whether there is a next entry");
     need(now.previous == (queue.list.previousIndex() >= 0 || (now.file && now.file->position > 3)), "48: whether there is a previous entry");
+    need(now.listing == (queue.neighbours || !queue.folders.empty()), "45, 50: whether a folder's list is due");
     need(names.empty() || now.folder_queue == !queue.by_hand, "51: whether the queue was put together by hand");
     remembered(event, before);
   }

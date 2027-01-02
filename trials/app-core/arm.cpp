@@ -208,6 +208,7 @@ void Core::judge(const Event& event, const std::optional<Told>& before) {
   if (file.source != told_->source) return fail("1: the file shown is not the one opened");
   if (!told_->opened) return;  // changes wait for it
   if (now.volume != view_.volume || now.muted != view_.muted || now.rate != view_.rate) return fail("34: the engine was not told the level");
+  if (now.audio != file.audio_wanted) return fail("43f: audio_wanted is not what the engine is asked for");
   if (now.text != file.text) return fail("43f: the engine was not told the subtitles");
   if (now.text_delay != file.text_delay || now.audio_delay != file.audio_delay) return fail("43e: the engine was not told the delay");
   if (now.picture != file.picture) return fail("57: the engine was not told the picture");
