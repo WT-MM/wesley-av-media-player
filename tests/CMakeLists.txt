@@ -808,8 +808,8 @@ if(APPLE)
       "${seek_pixels}/h264-closed.mp4" "${seek_pixels}/h264-open.mp4"
       "${seek_pixels}/h264-no-idr.mp4" "${seek_pixels}/hevc-cra.mp4"
       "${seek_pixels}/hevc-bla.mp4" "${seek_pixels}/hevc-idr10.mp4"
-      "${seek_pixels}/h264-open.ts" "${seek_pixels}/h264-no-idr.ts"
-      "${seek_pixels}/hevc-cra.ts" "${seek_pixels}/h264-open.mkv")
+      "${seek_pixels}/h264-open.mkv" "${seek_pixels}/h264-open.ts" "${seek_pixels}/h264-open.flv"
+      "${seek_pixels}/h264-no-idr.ts" "${seek_pixels}/hevc-cra.mkv" "${seek_pixels}/hevc-cra.ts")
     add_test(NAME macos_damaged_pixels COMMAND wam_seek_pixels_test --damaged
       "${seek_pixels}/h264-closed.mp4" "${seek_pixels}/h264-open.mp4"
       "${seek_pixels}/h264-open.ts" "${seek_pixels}/hevc-cra.mp4"

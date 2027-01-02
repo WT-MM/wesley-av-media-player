@@ -948,7 +948,8 @@ elif case == 'atendlengths':
                                     check=True, capture_output=True, timeout=60).stdout
             check(colour[0] > 200 and colour[1] < 60, f'{kind} {ms:+d} ms: the last picture is on screen: {list(colour)}')
             check(rest['playing'] == 0 and rest['pos'] > 2.9, f'{kind} {ms:+d} ms: rests near the end: {position(rest)}')
-            check(again['playing'] == 1 and (again['pos'] < 2 or abs(ms) == 1000),
+            # With a second left, a report that comes late finds it played out.
+            check(again['playing'] == 1 and again['pos'] < 2 or abs(ms) == 1000 and (again['playing'] == 1 or again['pos'] > rest['pos'] + 0.5),
                   f'{kind} {ms:+d} ms: Space plays: {position(rest)} -> {position(again)}')
 elif case == 'subdelay':
     # A cue at 2-3 s: X x10 shows it at 3-4 s, Z x20 at 1-2 s, on both routes.

@@ -24,13 +24,14 @@ make('h264-open.mp4', *SOURCE, *X264, f'{GOP}:bframes=3:ref=4:open-gop=1')
 make('h264-no-idr.mp4', '-ss', '1.5', '-i', str(root / 'h264-open.mp4'), '-c', 'copy')
 make('hevc-cra.mp4', *SOURCE, *X265, f'{GOP}:bframes=3:open-gop=1:log-level=none')
 make('hevc-idr10.mp4', *SOURCE, '-pix_fmt', 'yuv420p10le', *X265, f'{GOP}:bframes=3:open-gop=0:log-level=none')
+# The same pictures, from each reader.
+for name, kinds in {'h264-open': ('mkv', 'ts', 'flv'), 'hevc-cra': ('mkv', 'ts')}.items():
+    for kind in kinds:
+        make(f'{name}.{kind}', '-i', str(root / f'{name}.mp4'), '-c', 'copy')
 
-# A transport stream has no table of key frames: the pictures themselves must say
-# where a seek can start. All but the first here start at no IDR picture.
-make('h264-open.ts', *SOURCE, *X264, f'{GOP}:bframes=3:ref=4:open-gop=1')
-make('h264-no-idr.ts', '-ss', '0.5', '-i', str(root / 'h264-open.ts'), '-c', 'copy')
-make('hevc-cra.ts', *SOURCE, '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', f'{GOP}:bframes=3:open-gop=1:log-level=none')
-make('h264-open.mkv', '-i', str(root / 'h264-open.mp4'), '-c', 'copy')
+# No IDR picture at all, in a stream that has no table of key frames either.
+make('h264-no-idr.ts', '-i', str(root / 'h264-no-idr.mp4'), '-c', 'copy',
+     '-bsf:v', 'h264_mp4toannexb,dump_extra=freq=keyframe')
 
 # Decoders other than VideoToolbox's.
 make('vp8.webm', *SOURCE, '-c:v', 'libvpx', '-g', '30', '-b:v', '2M', '-deadline', 'realtime')

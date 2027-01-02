@@ -28,8 +28,10 @@ decides, stays as it is.
 6. The time of a PES belongs to the first unit that begins in it. Others have no
    presentation time and keep the decode time before them. Times are unwrapped
    and count from the origin that the open found.
-7. `cold` is what the unit says itself, all of it: parameter sets, and an IDR,
-   CRA or BLA picture or an H.264 recovery point with no pictures to wait for.
+7. `cold` is an IDR, CRA or BLA picture, an H.264 recovery point with no pictures
+   to wait for, or an intra picture of MPEG-2 with its sequence header. H.264 and
+   HEVC need no parameter sets in it: the decoder has those that the open found,
+   and a stream that was copied out of an MP4 has them at IDR pictures only.
    `keyFrame` is that or the random_access_indicator of its PES.
 8. Units with holes are given as they are, and the decoder judges them, but for
    two kinds of picture. One that nothing refers to is left out if packets were

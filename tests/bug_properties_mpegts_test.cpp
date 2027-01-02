@@ -77,10 +77,13 @@ AccessUnit makeAccessUnit(Random& random, bool key, bool first) {
     ts::put(unit.bytes, {0x06, 0x05});
     // Mostly small; sometimes the multi-kilobyte prologue an HDR keyframe
     // carries ahead of its first slice (TS-02).
-    putBody(random, unit.bytes,
-            static_cast<std::size_t>(random.chance(1, 3)
-                                         ? random.range(3000, 40'000)
-                                         : random.range(4, 60)));
+    const auto size = static_cast<std::size_t>(
+        random.chance(1, 3) ? random.range(3000, 40'000) : random.range(4, 60));
+    for (std::size_t rest = size;; rest -= 255) {
+      ts::put(unit.bytes, {static_cast<unsigned>(std::min<std::size_t>(rest, 255))});
+      if (rest < 255) break;
+    }
+    putBody(random, unit.bytes, size);
     ts::put(unit.bytes, {0x80});
   }
   const int slices = static_cast<int>(random.range(1, 3));

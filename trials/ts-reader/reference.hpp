@@ -23,7 +23,7 @@ inline constexpr const char* kBreaks[]{
     "a zero before a PES that opens with a start code belongs to it",
     "a PES header is taken for stream bytes",
     "every slice starts a unit",
-    "an intra picture without parameter sets is cold",
+    "a key frame without parameter sets is not cold",
     "the last unit of the file is left out",
     "zeros at the end of a NAL unit are kept",
     "after lost sync the next 0x47 is believed",
@@ -260,9 +260,10 @@ class Reference {
     return losses;
   }
 
-  // The first bits of a slice: two or three numbers in Exp-Golomb code.
-  [[nodiscard]] static std::optional<unsigned> frameNumber(std::span<const std::byte> nal) {
-    std::vector<bool> bits;
+  // A NAL unit behind its first byte, without the bytes that were put in so that
+  // it has no start code.
+  [[nodiscard]] static std::vector<unsigned> unescaped(std::span<const std::byte> nal) {
+    std::vector<unsigned> bytes;
     unsigned zeros = 0;
     for (const std::byte one : nal.subspan(1)) {
       const auto value = std::to_integer<unsigned>(one);
@@ -271,8 +272,36 @@ class Reference {
         continue;
       }
       zeros = value == 0 ? zeros + 1 : 0;
+      bytes.push_back(value);
+    }
+    return bytes;
+  }
+
+  // Whether the first message of type 6 begins with a one, which is the number 0
+  // in Exp-Golomb code: no pictures to wait for.
+  [[nodiscard]] static bool recovers(std::span<const std::byte> nal) {
+    const auto bytes = unescaped(nal);
+    std::size_t at = 0;
+    const auto number = [&] {
+      unsigned sum = 0;
+      while (at < bytes.size() && bytes[at] == 255) sum += bytes[at++];
+      return at < bytes.size() ? sum + bytes[at++] : sum;
+    };
+    while (at < bytes.size()) {
+      const unsigned type = number();
+      if (at >= bytes.size()) return false;
+      const unsigned size = number();
+      if (type == 6) return at < bytes.size() && bytes[at] >= 128;
+      at += size;
+    }
+    return false;
+  }
+
+  // The first bits of a slice: two or three numbers in Exp-Golomb code.
+  [[nodiscard]] static std::optional<unsigned> frameNumber(std::span<const std::byte> nal) {
+    std::vector<bool> bits;
+    for (const unsigned value : unescaped(nal.first(std::min<std::size_t>(nal.size(), 64)))) {
       for (int bit = 7; bit >= 0; --bit) bits.push_back((value >> bit & 1U) != 0);
-      if (bits.size() > 300) break;
     }
     std::size_t at = 0;
     for (int number = 0; number < 3; ++number) {
@@ -389,16 +418,10 @@ class Reference {
         if (hevc ? type >= 32 && type <= 34 : type == 7 || type == 8) sets[hevc ? type - 32 : type - 7] = true;
         if (!hevc) sets[2] = true;
         intra |= hevc ? type >= 16 && type <= 23 : type == 5;
-        // A message of type 6 whose first bit is a one. No message here has an
-        // escaped byte, and none is longer than 254 bytes.
-        if (!hevc && type == 6) {
-          for (std::size_t at = nal.payload + 1; at + 2 < std::min(nal.end, to); at += 2 + byte(at + 1)) {
-            if (byte(at) == 6) recovery = byte(at + 2) >= 0x80;
-          }
-        }
         std::size_t end = std::min(nal.end, to);
         while (end > nal.payload && byte(end - 1) == 0 && broken_ != 11) --end;
         if (end == nal.payload) continue;
+        if (!hevc && type == 6) recovery |= recovers(std::span(stream).subspan(nal.payload, end - nal.payload));
         if (hevc ? type < 32 : type >= 1 && type <= 5) {
           unit.referred |= hevc ? type >= 16 || type % 2 == 1 : (byte(nal.payload) & 0x60U) != 0;
           if (!hevc && !unit.number) unit.number = frameNumber(std::span(stream).subspan(nal.payload, end - nal.payload));
@@ -408,9 +431,8 @@ class Reference {
         unit.bytes.insert(unit.bytes.end(), stream.begin() + static_cast<std::ptrdiff_t>(nal.payload),
                           stream.begin() + static_cast<std::ptrdiff_t>(end));
       }
-      intra |= recovery && sets[0] && sets[1] && broken_ != 15;
-      unit.key |= intra;
-      unit.cold = intra && ((sets[0] && sets[1] && sets[2]) || broken_ == 9);
+      unit.cold = (intra || (recovery && broken_ != 15)) && ((sets[0] && sets[1] && sets[2]) || broken_ != 9);
+      unit.key |= unit.cold;
       if (!certain || unit.bytes.empty()) continue;
       losses.judge(unit, units, base + from, base + to);
       units.push_back(std::move(unit));

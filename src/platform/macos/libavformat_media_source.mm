@@ -1252,6 +1252,7 @@ struct LibavformatMediaSource::Impl final
       if (error != nullptr) *error = std::move(message);
       return false;
     }
+    if (video) this->markNeverShown(sample, target);
     pending.reset();
     const std::size_t bytes = sample.payload.byteSize();
     const MediaTime order =

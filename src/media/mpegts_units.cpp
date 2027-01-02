@@ -25,7 +25,6 @@ struct NalKind {
   };
   Role role{Role::Other};
   bool intra{false};
-  std::uint8_t parameterSet{0};  // one bit for each kind
   std::uint8_t headerBytes{1};   // up to and with the first slice flag
 
   [[nodiscard]] static NalKind of(std::uint8_t first, bool hevc) noexcept {
@@ -34,7 +33,6 @@ struct NalKind {
     if (hevc) {
       kind.headerBytes = type < 32 ? 3 : 2;
       kind.intra = type >= 16 && type <= 23;
-      if (type >= 32 && type <= 34) kind.parameterSet = static_cast<std::uint8_t>(1U << (type - 32U));
       if (type < 32) {
         kind.role = Role::Slice;
       } else if (type == 35) {
@@ -46,7 +44,6 @@ struct NalKind {
     }
     kind.headerBytes = type >= 1 && type <= 5 ? 2 : 1;
     kind.intra = type == 5;
-    if (type == 7 || type == 8) kind.parameterSet = static_cast<std::uint8_t>(1U << (type - 7U));
     if (type >= 1 && type <= 5) {
       kind.role = Role::Slice;
     } else if (type == 9) {
@@ -272,7 +269,6 @@ void UnitReader::begin(bool certain) {
   open_ = true;
   doubtful_ = !certain;
   picture_ = intra_ = randomAccess_ = false;
-  parameterSets_ = 0;
   unitPts_.reset();
   nals_.clear();
   const auto after = std::ranges::upper_bound(pes_, begin_, {}, &Pes::begin);
@@ -366,7 +362,6 @@ std::optional<std::size_t> UnitReader::findNextPicture() {
     if (!open_ || nal == held_) continue;
     nals_.push_back({static_cast<std::uint32_t>(nal), 0});
     intra_ |= kind.intra;
-    parameterSets_ |= kind.parameterSet;
   }
   // Without a unit, only what may belong to the next start code is of use.
   if (!open_ && held_ > kStartCode) drop(held_ - kStartCode);
@@ -406,11 +401,8 @@ bool UnitReader::give(std::size_t end, Unit& unit) {
   // One inside it, or right at its end, matters to the next one as well.
   std::erase_if(losses_, [this](std::uint64_t at) { return at <= begin_; });
   if (cutsPictures()) {
-    const unsigned needed = codec_ == MediaCodec::Hevc ? 0b111U : 0b11U;
-    const bool sets = parameterSets_ == needed;
-    intra_ = intra_ || (sets && recovers());
-    unit.keyFrame |= intra_;
-    unit.cold = intra_ && sets;
+    unit.cold = intra_ || recovers();
+    unit.keyFrame |= unit.cold;
     unit.nals = nals_;
     return true;
   }

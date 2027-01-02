@@ -67,9 +67,10 @@ struct Unit {
   std::uint64_t pesOffset{0};
   std::uint32_t pesSkip{0};
   bool keyFrame{false};
-  // Decodable without anything before it: the unit has parameter sets, and an
-  // IDR, CRA or BLA picture or a recovery point. Pictures that come after it
-  // but are shown before it may still need what was before.
+  // A decoder that has the parameter sets of the stream can start here: an IDR,
+  // CRA or BLA picture or a recovery point. Pictures that come after it but are
+  // shown before it may still need what was before. MPEG-2, which has no record
+  // of its parameters, also needs a sequence header in the unit.
   bool cold{false};
   // Packets were lost inside it or right behind it; or since the unit before it
   // began.
@@ -196,7 +197,6 @@ class UnitReader {
   bool untouched_{true};  // no start code was seen and nothing was dropped
   bool picture_{true};    // a slice was seen since the last unit began
   bool intra_{false};
-  std::uint8_t parameterSets_{0};
   std::optional<std::int64_t> unitPts_;
   std::int64_t unitDts_{0};
   bool randomAccess_{false};

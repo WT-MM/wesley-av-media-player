@@ -219,7 +219,7 @@ void unitsKnowTheirTimeAndKind() {
   unit = next(units);
   expect(!unit.pts && unit.dts == kFirst && !unit.keyFrame && unit.pesSkip > 0, "the second one in a PES has no time of its own");
   unit = next(units);
-  expect(unit.keyFrame && !unit.cold, "a key frame without parameter sets is not cold");
+  expect(unit.keyFrame && unit.cold, "a decoder has the parameter sets that a key frame leaves out");
   unit = next(units);
   expect(unit.pts == kFirst + 5 * kPicture && std::ranges::equal(unit.bytes, cut), "a picture goes on in the next PES");
   unit = next(units);
@@ -558,12 +558,13 @@ void seeksReadLittle() {
 // Most broadcasts of H.264 have one IDR picture or none, and say by a recovery
 // point where decoding can start. Every seek went back to the IDR picture, and
 // the whole film to there was decoded first; without one, mpv played the file.
+// A stream that was copied out of an MP4 has no parameter sets there.
 void seeksStartAtRecoveryPoints() {
   const Bytes key = picture(0, true);
   const Bytes sets(key.begin() + 6, key.begin() + 6 + 38);  // behind the delimiter
-  const auto marked = [&](std::initializer_list<unsigned> message) {
+  const auto marked = [&](std::initializer_list<unsigned> message, bool withSets = true) {
     Bytes unit = bytesOf({0, 0, 0, 1, 0x09, 0xF0});
-    add(unit, sets);
+    if (withSets) add(unit, sets);
     add(unit, bytesOf({0, 0, 1, 0x06}));
     add(unit, bytesOf(message));
     add(unit, bytesOf({0, 0, 1, 0x41, 0x88, 0x42, 0x42}));
@@ -575,6 +576,7 @@ void seeksStartAtRecoveryPoints() {
     const Bytes unit = i == 0    ? picture(0, true)
                        : i == 20 ? marked({0x06, 0x01, 0xC4, 0x80})                          // a recovery point
                        : i == 30 ? marked({0x05, 0x02, 0xAA, 0xBB, 0x06, 0x01, 0xC4, 0x80})  // one behind another message
+                       : i == 35 ? marked({0x06, 0x01, 0xC4, 0x80}, false)
                        : i == 40 ? marked({0x06, 0x02, 0x34, 0x40, 0x80})                    // five pictures ahead
                        : i == 50 ? marked({0xFF, 0x06, 0x01, 0xC4, 0x80})                    // message 261 is something else
                                  : picture(i, false);
@@ -582,7 +584,7 @@ void seeksStartAtRecoveryPoints() {
     mux.write(kPid, ts::pes(0xE0, pts, std::nullopt, unit), pts - 63'000);
   }
   const auto opened = prepareMpegTs(std::make_shared<ts::MemoryReader>(mux.take()), "units.ts", {});
-  for (const auto& [target, start] : {std::pair{10, 0}, {25, 20}, {39, 30}, {45, 30}, {59, 30}}) {
+  for (const auto& [target, start] : {std::pair{10, 0}, {25, 20}, {34, 30}, {39, 35}, {45, 35}, {59, 35}}) {
     const auto plan = opened.asset ? opened.asset->planGeneration({target * static_cast<std::int64_t>(kPicture), kTimestampHz}, MediaSeekMode::Accurate) : MpegTsPlanOutcome{};
     expect(plan.plan && mediaTimeToTicks(plan.plan->actualDecodeStart, kTimestampHz, 1, TickRounding::Exact) == start * static_cast<std::int64_t>(kPicture),
            "a seek starts at the last recovery point");

@@ -47,6 +47,7 @@ struct Recipe {
   unsigned slices{4};
   unsigned gop{49};  // one more than a multiple of three
   bool openGops{false};  // H.264: only the first key frame is an IDR picture
+  bool setsOnce{false};  // H.264 and HEVC: parameter sets at the first one only
   bool audio{true};
   double audioLate{0};           // seconds without sound at the start
   double audioBehind{0.5};       // seconds from a picture's bytes to those of its sound
@@ -239,7 +240,8 @@ inline void Film::videoUnit(Lane& lane, std::uint64_t number, Bytes& out) {
     put(out, {0, 0, 1});
     hevc ? put(out, {0x46, 0x01, 0x50}) : put(out, {0x09, 0xF0});
   }
-  if (key && hevc) {
+  const bool sets = key && (number == 0 || !recipe_.setsOnce);
+  if (sets && hevc) {
     code();
     put(out, {0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00,
               0x03, 0x00, 0x78, 0x95, 0x98, 0x09});
@@ -249,19 +251,19 @@ inline void Film::videoUnit(Lane& lane, std::uint64_t number, Bytes& out) {
               0x00, 0x80, 0x00, 0x00, 0x0C, 0x04});
     code();
     put(out, {0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40});
-  } else if (key) {
+  } else if (sets) {
     code();
     put(out, {0x67, 0x64, 0x00, 0x28, 0xAC, 0xD9, 0x40, 0x78, 0x02, 0x27, 0xE5, 0xC0, 0x44, 0x00, 0x00, 0x03, 0x00, 0x04,
               0x00, 0x00, 0x03, 0x00, 0xC0, 0x3C, 0x60, 0xC6, 0x58});
     code();
     put(out, {0x68, 0xEB, 0xE3, 0xCB, 0x22, 0xC0});
-    if (recipe_.openGops) {
-      // Something else first; then a recovery point, and every third time one
-      // that is five pictures ahead, which is none to start at.
-      const bool late = number / recipe_.gop % 3 == 2;
-      code();
-      late ? put(out, {0x06, 0x05, 0x02, 0xAA, 0xBB, 0x06, 0x02, 0x34, 0x40, 0x80}) : put(out, {0x06, 0x05, 0x02, 0xAA, 0xBB, 0x06, 0x01, 0xC4, 0x80});
-    }
+  }
+  if (key && !hevc && recipe_.openGops) {
+    // Something else first; then a recovery point, and every third time one
+    // that is five pictures ahead, which is none to start at.
+    const bool late = number / recipe_.gop % 3 == 2;
+    code();
+    late ? put(out, {0x06, 0x05, 0x02, 0xAA, 0xBB, 0x06, 0x02, 0x34, 0x40, 0x80}) : put(out, {0x06, 0x05, 0x02, 0xAA, 0xBB, 0x06, 0x01, 0xC4, 0x80});
   }
   // In groups of P, B, B; nothing refers to the last B of a group.
   const std::uint64_t place = number % recipe_.gop;

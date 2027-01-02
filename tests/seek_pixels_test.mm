@@ -163,6 +163,7 @@ void check(const char* path) {
   Player whole(path);
   whole.play([&](MediaTime start, MediaTime, std::uint64_t hash) { truth[start] = hash; return true; },
              [&](const MediaSample& sample) { starts.push_back(sample.presentationTime); });
+  const bool reordered = !std::is_sorted(starts.begin(), starts.end(), Earlier{});
   std::sort(starts.begin(), starts.end(), Earlier{});
   std::set<std::uint64_t> distinct;
   for (const auto& picture : truth) distinct.insert(picture.second);
@@ -199,8 +200,12 @@ void check(const char* path) {
   }
   std::cout << name << ": " << sought << " seeks, " << wrongPicture << " to another picture, " << wrongPixels
             << " with other pixels, " << undecodable << " to undecodable pictures, "
-            << seeker.decoder.stats().sessionsCreated << " sessions\n";
+            << seeker.decoder.stats().sessionsCreated << " sessions, "
+            << seeker.decoder.stats().neverShownFrames << " pictures decoded without output\n";
   expect(sought > 50 && wrongPicture == 0 && wrongPixels == 0, name);
+  // Where a picture is shown before one that is decoded earlier, the source
+  // knows of some on the way to a target that nobody will see.
+  expect(!reordered || seeker.decoder.stats().neverShownFrames != 0, name + ": unseen pictures are marked");
 }
 enum class Harm { WrongBits, Halved, AlmostGone };
 
