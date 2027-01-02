@@ -94,11 +94,15 @@ int normalizedExitCode(int status) {
 bool establishProcessGroup(pid_t child, int* error) {
   if (setpgid(child, child) == 0) return true;
 
-  const int setup_error = errno ? errno : 1;
+  int setup_error = errno ? errno : 1;
   // The child can win the setpgid/exec race. EACCES alone is not proof that
   // the numeric group belongs to it, so verify the group before any negative
   // PID signal is allowed.
-  if (setup_error == EACCES && getpgid(child) == child) return true;
+  if (setup_error == EACCES) {
+    const pid_t group = getpgid(child);
+    if (group == child) return true;
+    if (group < 0 && errno == ESRCH) setup_error = ESRCH;
+  }
   if (error) *error = setup_error;
   return false;
 }
@@ -185,7 +189,15 @@ ChildOutcome superviseChildGroup(pid_t child,
     // has become waitable before the parent wins the setpgid race. Preserve
     // its real status without ever signalling an unverified numeric PGID.
     int observation_error = 0;
-    const auto observation = observePosixChild(child, &observation_error);
+    auto observation = observePosixChild(child, &observation_error);
+    // ESRCH for our own child means that it is exiting, which waitid does not
+    // show at once. Killing it then would lose a successful end.
+    const auto deadline = std::chrono::steady_clock::now() + kKilledReapBound;
+    while (setup_error == ESRCH && observation == ChildObservation::Running &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      observation = observePosixChild(child, &observation_error);
+    }
     if (observation == ChildObservation::Exited) {
       int status = 0;
       int reap_error = 0;
