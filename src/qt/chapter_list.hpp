@@ -6,12 +6,7 @@
 #include <QString>
 #include <QVariantList>
 
-#include <atomic>
 #include <cstdint>
-#include <filesystem>
-#include <memory>
-#include "qt/file_work.hpp"
-#include <optional>
 #include <vector>
 
 namespace wam::qt {
@@ -20,24 +15,23 @@ namespace wam::qt {
 //
 // Two sources, held apart so a route flip can neither lose nor duplicate a
 // chapter:
-//   * the FILE's list, read by this object on a worker thread with the neutral
-//     readers (media/chapters.hpp: Matroska/WebM, MP4/MOV), route-agnostic,
-//     exactly like the native subtitle lane;
+//   * the FILE's list, which FileInventory reads with the neutral readers
+//     (media/chapters.hpp: Matroska/WebM, MP4/MOV), whichever engine plays;
 //   * the ENGINE's list, mpv's `chapter-list`, for containers those readers do
 //     not cover (AVI, Ogg, ...) and for a Matroska ordered edition, which mpv
 //     re-times and the neutral reader declines (ChapterLoad::deferToEngine).
 // The file's list wins when it has any chapter; otherwise the engine's is
-// shown. Both pass through chapters::finalizeChapters.
+// shown. Both pass through chapters::finalizeChapters. Until one of them comes
+// there are no chapters, and the second says changed() only where it differs.
 class ChapterList final : public QObject {
   Q_OBJECT
 
 public:
-  explicit ChapterList(QObject *parent = nullptr);
-  ~ChapterList() override;
+  using QObject::QObject;
 
-  // Forgets both lists and, for a local file, starts reading its chapters.
-  // Any read in flight is cancelled (not waited for).
-  void reset(const std::optional<std::filesystem::path> &file);
+  // Forgets both lists: another file.
+  void reset();
+  void setFileChapters(const media::chapters::ChapterLoad &load);
   // mpv's list for the current file (seconds, title); empty clears it.
   void setEngineChapters(std::vector<media::chapters::Chapter> chapters);
   // Drops chapters at or past the end once the duration is known.
@@ -59,7 +53,6 @@ signals:
 
 private:
   void rebuild();
-  void cancelLoad();
 
   std::vector<media::chapters::Chapter> file_;
   bool file_defers_ = false;
@@ -67,9 +60,6 @@ private:
   std::int64_t duration_ns_ = 0;
   std::vector<media::chapters::Chapter> effective_;
   std::vector<double> starts_;
-
-  LatestFileRead read_;
-  std::shared_ptr<std::atomic<bool>> cancel_;
 };
 
 } // namespace wam::qt

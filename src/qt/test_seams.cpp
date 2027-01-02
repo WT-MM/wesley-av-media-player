@@ -100,7 +100,7 @@ public:
   // the engine has shown a frame for where the player says it is.
   static bool settled(const PlayerController &player) {
     if (!player.hasMedia() || player.loading() || player.audioTrackSwitching() ||
-        !player.trackSwitchPicture().isEmpty() || player.reading_subtitles_)
+        !player.trackSwitchPicture().isEmpty() || player.awaiting_tracks_)
       return false;
     // mpv answers a question at once, but the player hears of a finished seek by
     // a queued event, and mpv of a new one the same way: wait until both agree.
@@ -382,13 +382,13 @@ void reportWindows(const WindowManager &windows) {
         .add("delay", player->subtitleDelay(), 3);
 
     // Audio tracks: the Audio menu's labels, the playing one, each track's
-    // native id (0 when unknown) and whether a native switch is in flight.
+    // number in the file and whether a native switch is in flight.
     QStringList audioLabels;
     QJsonArray audioIds;
     const QVariantList audio = player->audioTracks();
     for (int track = 0; track < int(audio.size()); ++track) {
       audioLabels.append(audio.at(track).toMap().value(QStringLiteral("label")).toString());
-      audioIds.append(qint64(player->audioTrackNativeId(track)));
+      audioIds.append(qint64(player->audioTrackNumber(track)));
     }
     Report(QLatin1StringView("AUDIO"))
         .add("idx", index)

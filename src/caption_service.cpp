@@ -170,7 +170,7 @@ std::chrono::nanoseconds detail::captionWatchdogNow() { return watchdogNow(); }
 
 std::vector<std::string> captionAudioArguments(const fs::path &input,
                                                const fs::path &wav,
-                                               int audio_track) {
+                                               const std::string &audio_stream) {
   return {"-hide_banner",
           "-loglevel",
           "error",
@@ -179,7 +179,7 @@ std::vector<std::string> captionAudioArguments(const fs::path &input,
           "-i",
           pathArgument(input),
           "-map",
-          "0:a:" + std::to_string(audio_track),
+          "0:" + audio_stream,
           "-vn",
           // A WAV has no timestamps: fill a late start and any gap with
           // silence, or every later caption is early by the missing time.
@@ -867,7 +867,7 @@ CaptionTools findCaptionTools(const char *argv0) {
   return tools;
 }
 
-std::string readSubtitleStream(const fs::path &input, int index,
+std::string readSubtitleStream(const fs::path &input, const std::string &stream,
                                const detail::CancellationFlag &cancellation) {
   const auto ffmpeg = resolveCaptionTool("FFmpeg", findCaptionTools(nullptr).ffmpeg);
   if (ffmpeg.path.empty()) throw std::runtime_error(ffmpeg.failure);
@@ -876,12 +876,12 @@ std::string readSubtitleStream(const fs::path &input, int index,
   const RemoveFileOnExit remove(*srt);
   const auto read = runProcess(ffmpeg.path,
       {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", pathArgument(input), "-map",
-       "0:s:" + std::to_string(index), "-c:s", "subrip", "-f", "srt", pathArgument(*srt)}, cancellation);
+       "0:" + stream, "-c:s", "subrip", "-f", "srt", pathArgument(*srt)}, cancellation);
   if (read.cancelled) return {};
   if (!read.launched || read.exit_code != 0)
     throw std::runtime_error("These subtitles could not be read as text.");
-  std::ifstream stream(*srt, std::ios::binary);
-  return {std::istreambuf_iterator<char>(stream), {}};
+  std::ifstream text(*srt, std::ios::binary);
+  return {std::istreambuf_iterator<char>(text), {}};
 }
 
 CaptionService::CaptionService() = default;
@@ -1368,7 +1368,7 @@ void CaptionService::run(
     update(CaptionStage::ExtractingAudio, 0.12f,
            "Preparing clean speech audio with FFmpeg…");
     const auto extraction = runProcess(
-        request.tools.ffmpeg, captionAudioArguments(request.input, *wav, request.audio_track),
+        request.tools.ffmpeg, captionAudioArguments(request.input, *wav, request.audio_stream),
         cancellation);
     if (extraction.cancelled) {
       cancelled();
@@ -1380,7 +1380,7 @@ void CaptionService::run(
     const auto logged = [&](const char *text) {
       return extraction.output.find(text) != std::string::npos;
     };
-    if (request.audio_track == 0 && logged("matches no streams")) {
+    if (request.audio_stream == CaptionRequest{}.audio_stream && logged("matches no streams")) {
       fail("This file has no audio track, so there is nothing to caption.");
       return;
     }

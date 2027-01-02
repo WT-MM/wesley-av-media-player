@@ -55,6 +55,19 @@ QString tooLargeNotice() {
   return QStringLiteral("This subtitle track is too large. Later captions will not appear.");
 }
 
+QString subtitleLanguageName(const QString &code) {
+  if (code.isEmpty() || code == QStringLiteral("und"))
+    return {};
+  // QLocale understands both ISO 639-1 and 639-2 codes, which is every form a
+  // Matroska Language or an mpv `lang` field arrives in.
+  const QLocale locale(code);
+  if (locale.language() != QLocale::C &&
+      locale.language() != QLocale::AnyLanguage) {
+    return QLocale::languageToString(locale.language());
+  }
+  return code.toUpper();
+}
+
 QString originName(SubtitleSources::Origin origin) {
   switch (origin) {
     case SubtitleSources::Origin::Embedded:
@@ -70,7 +83,7 @@ QString originName(SubtitleSources::Origin origin) {
 // Makes every source's menu label unique within one media's list.
 //
 // A label is built from the track's own Name, then its language, then its
-// ordinal (subtitleSourceLabel in player_controller.cpp). Two same-language
+// ordinal (subtitleTrackLabel). Two same-language
 // tracks with no Name -- an extremely common shape -- therefore both
 // render as exactly "English", and the menu would offer the user two identical rows
 // with nothing to choose between and no way to tell which one the container
@@ -142,6 +155,36 @@ void disambiguateSourceLabels(std::vector<SubtitleSources::Source> &sources) {
 
 }  // namespace
 
+QString subtitleTrackLabel(const QString &title, const QString &language, std::int64_t place) {
+  // A track Name is the only field an author writes for a human to read
+  // ("English (SDH)", "Forced Narrative"), so it wins outright when present.
+  const QString trimmed = title.trimmed();
+  const QString languageName = subtitleLanguageName(language);
+  if (trimmed.isEmpty())
+    return languageName.isEmpty() ? QStringLiteral("Track %1").arg(place) : languageName;
+  if (!languageName.isEmpty() && !trimmed.contains(languageName, Qt::CaseInsensitive))
+    return trimmed + QStringLiteral(" (") + languageName + QLatin1Char(')');
+  return trimmed;
+}
+
+QString subtitleFormatName(media::subtitles::TextCodec codec,
+                           media::subtitles::BitmapCodec bitmapCodec) {
+  using namespace media::subtitles;
+  switch (bitmapCodec) {
+  case BitmapCodec::HdmvPgs: return QStringLiteral("PGS");
+  case BitmapCodec::VobSub: return QStringLiteral("VobSub");
+  case BitmapCodec::Unknown: break;
+  }
+  switch (codec) {
+  case TextCodec::Ass: return QStringLiteral("ASS");
+  case TextCodec::Ssa: return QStringLiteral("SSA");
+  case TextCodec::SubRip: return QStringLiteral("SRT");
+  case TextCodec::WebVtt: return QStringLiteral("WebVTT");
+  case TextCodec::Unknown: break;
+  }
+  return {};
+}
+
 SubtitleSources::SubtitleSources(QObject *parent) : QObject(parent) {}
 
 SubtitleSources::~SubtitleSources() {
@@ -206,9 +249,6 @@ void SubtitleSources::setEmbeddedTracks(std::vector<Source> tracks) {
   // times the list happened to be rebuilt (a native open followed by a
   // fallback flip). The caller re-resolves its selection through
   // matches() after this, which is what makes renumbering safe.
-  // Before the ids, because Source::matches() compares the label: a selection
-  // held across a rebuild must be re-resolved against the same label it was
-  // stored with, and the disambiguation is deterministic for a given list.
   disambiguateSourceLabels(sources_);
   next_id_ = 1;
   for (Source &source : sources_)
@@ -217,11 +257,10 @@ void SubtitleSources::setEmbeddedTracks(std::vector<Source> tracks) {
 
 bool SubtitleSources::Source::matches(const Source &other) const noexcept {
   // Identity is what the source IS, never the id it currently holds.
-  return origin == other.origin && matroskaTrack == other.matroskaTrack &&
-         mp4Track == other.mp4Track && mpvSid == other.mpvSid &&
-         closedCaptions == other.closedCaptions &&
-         generatedKey == other.generatedKey &&
-         filePath == other.filePath && label == other.label;
+  return origin == other.origin &&
+         (origin == Origin::Embedded
+              ? number == other.number && closedCaptions == other.closedCaptions
+              : generatedKey == other.generatedKey && filePath == other.filePath);
 }
 
 int SubtitleSources::closedCaptionsId() const noexcept {
@@ -466,8 +505,9 @@ static media::matroska::SubtitleTrackLoad readSidecar(const std::filesystem::pat
 
 media::matroska::SubtitleTrackLoad SubtitleSources::readCues(const Source &source,
                                                             media::CancellationToken token) {
-  if (source.mp4Track) {
-    auto mp4 = media::mp4::loadMp4SubtitleTrack(source.filePath, source.mp4Track, token);
+  if (source.timedText) {
+    auto mp4 = media::mp4::loadMp4SubtitleTrack(
+        source.filePath, static_cast<std::uint32_t>(source.number), token);
     media::matroska::SubtitleTrackLoad load;
     load.cues = std::move(mp4.cues);
     load.ok = mp4.ok;
@@ -477,8 +517,8 @@ media::matroska::SubtitleTrackLoad SubtitleSources::readCues(const Source &sourc
     load.error = std::move(mp4.error);
     return load;
   }
-  if (source.matroskaTrack)
-    return media::matroska::loadMatroskaSubtitleTrack(source.filePath, source.matroskaTrack,
+  if (source.number)
+    return media::matroska::loadMatroskaSubtitleTrack(source.filePath, source.number,
                                                      source.codec, token);
   return readSidecar(source.filePath);
 }
@@ -542,10 +582,10 @@ void SubtitleSources::beginNativeLoad(int id, double seconds) {
   const media::CancellationToken token{cancel_.get(), [](const void *flag) noexcept {
     return static_cast<const std::atomic<bool> *>(flag)->load(std::memory_order_relaxed);
   }};
-  if (source->matroskaTrack) {
+  if (source->number && !source->timedText) {
     const double from = std::isfinite(seconds) ? std::clamp(seconds, 0.0, 1.0e7) : 0.0;
     readMatroska(std::make_shared<media::matroska::SubtitleTrackReader>(
-                     source->filePath, source->matroskaTrack, source->codec,
+                     source->filePath, source->number, source->codec,
                      static_cast<std::int64_t>(from * kNanosecondsPerSecond), token),
                  source->bitmapCodec, std::chrono::milliseconds(50));
     emit loadingChanged();

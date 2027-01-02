@@ -65,12 +65,14 @@ public:
     bool forcedFlag{false};
     // mpv route: the `sid` to write. Zero when this source is not an mpv track.
     std::int64_t mpvSid{0};
-    // Native route: where the cues come from. Exactly one is set.
-    std::uint64_t matroskaTrack{0};
-    // An MP4/MOV tx3g ("mov_text") track, by its tkhd track_id. Track ids are
-    // 1-based in the format, so zero means "not an MP4 track" exactly the way
-    // a zero matroskaTrack means "not a Matroska track".
-    std::uint32_t mp4Track{0};
+    // A track of the media file: its number there, the same whichever engine
+    // lists it (media::AudioTrackInfo::number). Zero for what is no such track.
+    std::uint64_t number{0};
+    // FFmpeg's name for it, behind "0:". Only mpv's list says it.
+    std::string stream;
+    // Whose reader the cues of a numbered track come from: MP4's (tx3g,
+    // "mov_text"), or else Matroska's.
+    bool timedText{false};
     media::subtitles::TextCodec codec{media::subtitles::TextCodec::Unknown};
     // Set instead of `codec` for an embedded PGS or VobSub track. A source is
     // a text source or a bitmap source; the two never both hold.
@@ -90,8 +92,9 @@ public:
       return media::subtitles::isBitmapCodec(bitmapCodec);
     }
 
-    // Same source, whatever id it currently holds. Ids are positional and are
-    // reassigned on every rebuild; identity is not.
+    // Same source, whatever id it currently holds and whichever engine lists
+    // it. Ids are positional and are reassigned on every rebuild; identity is
+    // not.
     [[nodiscard]] bool matches(const Source &other) const noexcept;
   };
 
@@ -328,5 +331,13 @@ private:
   std::shared_ptr<std::atomic<bool>> cancel_;
 
 };
+
+// The name of a file's own track in the Subtitles menu. VLC-shaped: what the
+// container says the track IS, and its place from 1 only when it says nothing.
+[[nodiscard]] QString subtitleTrackLabel(const QString &title, const QString &language,
+                                         std::int64_t place);
+// "SRT", "PGS"...; empty when neither is known.
+[[nodiscard]] QString subtitleFormatName(media::subtitles::TextCodec codec,
+                                         media::subtitles::BitmapCodec bitmapCodec);
 
 }  // namespace wam::qt

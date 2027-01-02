@@ -204,7 +204,7 @@ void chosenAudioTrack(const Fixture &fixture) {
                     "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=4",
                     "-map", "0:a", "-map", "1:a", "-c:a", "aac"}, "tracks.mp4");
   auto request = fixture.request("tracks.mp4", "tracks.srt");
-  request.audio_track = 1;
+  request.audio_stream = "a:1";
   require(fixture.caption(request).succeeded(), "second audio track");
   expect(soundsAt(fixture, 2), "the chosen audio track is the one captioned");
 }
@@ -255,19 +255,19 @@ void subtitleStreams(const Fixture &fixture) {
                     // No encoder delay: a default of libvorbis moves every time by 3 ms.
                     "-c:a", "pcm_s16le", "-c:s", "ass"}, "two.mkv");
   const wam::detail::CancellationFlag running;
-  const auto text = wam::readSubtitleStream(fixture.root / "two.mkv", 1, running);
+  const auto text = wam::readSubtitleStream(fixture.root / "two.mkv", "s:1", running);
   expect(text.find("00:00:00,500 --> 00:00:01,000") != std::string::npos && text.find("Dos") != std::string::npos &&
              text.find("Uno") == std::string::npos, "the second track's text, with its times: " + text);
   std::string error;
   try {
-    static_cast<void>(wam::readSubtitleStream(fixture.root / "two.mkv", 2, running));
+    static_cast<void>(wam::readSubtitleStream(fixture.root / "two.mkv", "s:2", running));
   } catch (const std::exception &exception) {
     error = exception.what();
   }
   expect(!error.empty(), "a track that is not there is an error");
   wam::detail::CancellationFlag stopped;
   stopped.request();
-  expect(wam::readSubtitleStream(fixture.root / "two.mkv", 1, stopped).empty(), "a cancel ends it");
+  expect(wam::readSubtitleStream(fixture.root / "two.mkv", "s:1", stopped).empty(), "a cancel ends it");
 }
 
 int main(int argc, char **argv) {

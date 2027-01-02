@@ -493,7 +493,7 @@ SubtitleSources::Source embeddedTrack(Random& random, std::size_t ordinal,
   source.origin = SubtitleSources::Origin::Embedded;
   source.defaultFlag = random.chance(1, 3);
   source.forcedFlag = random.chance(1, 4);
-  source.matroskaTrack = ordinal;
+  source.number = ordinal;
   return source;
 }
 
@@ -553,7 +553,7 @@ void subtitleLabelsAreDistinct(bool positional) {
     // disambiguation wrote, so only plain names are held to this.)
     for (const auto& source : list) {
       if (source.origin != SubtitleSources::Origin::Embedded) continue;
-      const QString& original = given[source.matroskaTrack - 1];
+      const QString& original = given[source.number - 1];
       const auto same = std::count(given.begin(), given.end(), original) +
                         std::count(fileLabels.begin(), fileLabels.end(),
                                    original);

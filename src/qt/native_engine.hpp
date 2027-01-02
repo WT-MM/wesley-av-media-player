@@ -36,7 +36,7 @@ public:
 
   virtual ~NativeEngine() = default;
 
-  // `preferredAudio` is the native id (AudioTrackInfo::nativeId) of the
+  // `preferredAudio` is the number (AudioTrackInfo::number) of the
   // audio track the session should select; the backend falls back to its own
   // choice when the file has no such track, so the caller verifies it against
   // mediaDescriptor()->selectedAudio.

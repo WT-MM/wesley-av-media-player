@@ -668,7 +668,7 @@ struct LibavformatMediaSource::Impl final
   void resetSourceFacts() noexcept { reader.reset(); }
   const MediaTrackDescriptor* packetTrack(unsigned stream) const {
     const auto& context = assetContext;
-    for(const auto& track:context->descriptor()->tracks)if(track.id==stream+1)return &track;
+    for(const auto& track:context->descriptor()->tracks)if(track.id==reader->cursor.trackNumber(stream))return &track;
     return nullptr;
   }
   bool normalize(LibavformatCursor::Packet& packet,std::string& error) {
@@ -713,12 +713,12 @@ struct LibavformatMediaSource::Impl final
     ++descriptor->inventory.total;
     if (stream.video && !stream.attached) {
       ++descriptor->inventory.video;
-      if (!video || options.selection.preferredVideo == i + 1)
+      if (!video || options.selection.preferredVideo == reader->cursor.trackNumber(i))
         video = i;
     } else if (stream.audio) {
       ++descriptor->inventory.audio;
       if (options.selection.preferredAudio) {
-        if (options.selection.preferredAudio == i + 1) audio = i;
+        if (options.selection.preferredAudio == reader->cursor.trackNumber(i)) audio = i;
       } else if (!audio || (stream.defaultTrack && !reader->cursor.stream(*audio).defaultTrack)) {
         audio = i;
       }
@@ -759,18 +759,18 @@ struct LibavformatMediaSource::Impl final
   if (audioOnly)
     video = audio;
   if (options.selection.preferredVideo &&
-      *options.selection.preferredVideo != *video + 1) {
+      *options.selection.preferredVideo != reader->cursor.trackNumber(*video)) {
     error = "LibavformatSelectedTrackUnavailable";
     return nullptr;
   }
   MediaTrackDescriptor track;
-  track.id = *video + 1;
+  track.id = reader->cursor.trackNumber(*video);
   const auto stream = reader->cursor.stream(*video);
   MediaTrackDescriptor audioTrack;
   MediaTime audioOrigin{};
   std::uint32_t audioFrames{};
   if(audio) {
-    audioTrack.id=*audio+1;
+    audioTrack.id=reader->cursor.trackNumber(*audio);
     if(!audioDescriptor(reader->cursor.stream(*audio),audioTrack,audioFrames,audioOrigin,std::string_view(reader->cursor.formatName())=="flv",error)) {
       error+=": ";error+=reader->cursor.codecName(*audio);return nullptr;
     }

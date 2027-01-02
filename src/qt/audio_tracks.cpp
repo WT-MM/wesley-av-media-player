@@ -5,9 +5,7 @@
 #include "qt/media_info.hpp"
 
 #include <QLocale>
-#include <QMetaObject>
 
-#include <thread>
 #include <utility>
 
 namespace wam::qt {
@@ -110,50 +108,6 @@ QString audioTrackLabel(int ordinal, const QString &language,
   if (!format.isEmpty())
     label += QStringLiteral(" — ") + format;
   return label;
-}
-
-AudioTrackList::AudioTrackList(QObject *parent) : QObject(parent) {}
-
-AudioTrackList::~AudioTrackList() { cancelLoad(); }
-
-void AudioTrackList::cancelLoad() {
-  read_.cancel();
-  if (cancel_)
-    cancel_->store(true, std::memory_order_relaxed);
-  cancel_.reset();
-}
-
-void AudioTrackList::reset(const std::optional<std::filesystem::path> &file,
-                           AudioTrackProbe probe) {
-  cancelLoad();
-  const bool had = !tracks_.empty() || ready_;
-  tracks_.clear();
-  ready_ = !file || probe == nullptr;
-  if (had || ready_)
-    emit changed();
-  if (ready_)
-    return;
-  cancel_ = std::make_shared<std::atomic<bool>>(false);
-  const media::CancellationToken token{
-      cancel_.get(), [](const void *context) noexcept {
-        return static_cast<const std::atomic<bool> *>(context)->load(
-            std::memory_order_relaxed);
-      }};
-  read_.start(this, [path = *file, token, probe, keep = cancel_] {
-    std::vector<AudioTrackInfo> tracks;
-    try {
-      tracks = probe(path, token);
-    } catch (...) {
-      tracks.clear();
-    }
-    if (tracks.size() > kMaximumAudioTracks)
-      tracks.resize(kMaximumAudioTracks);
-    return tracks;
-  }, [this](auto tracks) {
-    tracks_ = std::move(tracks);
-    ready_ = true;
-    emit changed();
-  });
 }
 
 } // namespace wam::qt

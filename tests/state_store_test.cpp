@@ -685,7 +685,7 @@ int main() {
     wam::StateStore store(path);
     wam::FileMemory memory;
     memory.audio_track = 1;
-    memory.audio_native_id = 0x101;
+    memory.audio_number = 0x101;
     memory.subtitle = wam::FileMemory::Subtitle::File;
     memory.subtitle_file = "movie \"fr\".srt";
     memory.subtitle_delay = -1.5;
@@ -707,7 +707,7 @@ int main() {
     wam::StateStore loaded(path);
     expect(loaded.load(), "memories load");
     const wam::FileMemory* back = loaded.memoryFor("/m/movie.mkv");
-    expect(back && back->audio_track == 1 && back->audio_native_id == 0x101 &&
+    expect(back && back->audio_track == 1 && back->audio_number == 0x101 &&
                back->subtitle == wam::FileMemory::Subtitle::File &&
                back->subtitle_file == "movie \"fr\".srt" && back->subtitle_delay == -1.5 &&
                back->volume == 70 && back->speed == 1.25 && back->loop_start == 3.25 &&
@@ -809,7 +809,7 @@ int main() {
                c->volume == wam::kMaximumVolumePercent && c->speed == 4.0 && c->loop_end == -1.0,
            "memory fields are clamped on load");
     const wam::FileMemory* d = clamps.memoryFor("/m/d.mkv");
-    expect(d && d->audio_track == -1 && d->audio_native_id == 0 &&
+    expect(d && d->audio_track == -1 && d->audio_number == 0 &&
                d->subtitle == wam::FileMemory::Subtitle::Unset && d->subtitle_file.empty() &&
                d->volume == -1 && d->speed == 0.0 && d->loop_start == -1.0 && d->loop_end == -1.0,
            "a subtitle path that leaves the folder is dropped, unset stays unset");

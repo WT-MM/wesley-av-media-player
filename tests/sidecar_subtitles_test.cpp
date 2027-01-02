@@ -76,7 +76,7 @@ void embeddedTrack(const fs::path &folder) {
     std::ofstream(folder / name, std::ios::binary)
         .write(reinterpret_cast<const char *>(film.data()), static_cast<std::streamsize>(film.size()));
     SubtitleSources::Source source;
-    source.matroskaTrack = 2;
+    source.number = 2;
     source.filePath = folder / name;
     return source;
   };

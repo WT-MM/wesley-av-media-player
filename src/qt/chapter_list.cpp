@@ -1,55 +1,24 @@
 #include "qt/chapter_list.hpp"
 
-#include "media/matroska_subtitles.hpp"
-#include "media/mp4_subtitles.hpp"
-
-#include <QMetaObject>
 #include <QVariantMap>
 
 #include <cmath>
-#include <mutex>
 #include <utility>
 
 namespace wam::qt {
 
-ChapterList::ChapterList(QObject *parent) : QObject(parent) {}
-
-ChapterList::~ChapterList() { cancelLoad(); }
-
-void ChapterList::cancelLoad() {
-  read_.cancel();
-  if (cancel_)
-    cancel_->store(true, std::memory_order_relaxed);
-  cancel_.reset();
-}
-
-void ChapterList::reset(const std::optional<std::filesystem::path> &file) {
-  cancelLoad();
+void ChapterList::reset() {
   file_.clear();
   file_defers_ = false;
   engine_.clear();
   duration_ns_ = 0;
   rebuild();
-  if (!file)
-    return;
-  cancel_ = std::make_shared<std::atomic<bool>>(false);
-  const media::CancellationToken token{
-      cancel_.get(), [](const void *context) noexcept {
-        return static_cast<const std::atomic<bool> *>(context)->load(
-            std::memory_order_relaxed);
-      }};
-  read_.start(this, [path = *file, token, keep = cancel_] {
-    // A Matroska walk declines a non-EBML file on its first read.
-    media::chapters::ChapterLoad load =
-        media::matroska::loadMatroskaChapters(path, token);
-    if (!load.ok && !token.cancelled())
-      load = media::mp4::loadMp4Chapters(path, token);
-    return load;
-  }, [this](auto load) {
-    file_ = std::move(load.chapters);
-    file_defers_ = load.deferToEngine;
-    rebuild();
-  });
+}
+
+void ChapterList::setFileChapters(const media::chapters::ChapterLoad &load) {
+  file_ = load.chapters;
+  file_defers_ = load.deferToEngine;
+  rebuild();
 }
 
 void ChapterList::setEngineChapters(

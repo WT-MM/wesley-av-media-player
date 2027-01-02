@@ -69,19 +69,22 @@ struct FileMemory {
   enum class Subtitle : int {
     Unset = 0,
     Off = 1,
-    // The `subtitle_index`-th track the file itself carries.
+    // A track the file itself carries: `subtitle_number`.
     Embedded = 2,
     // A filename beside the media, or an absolute path to an external subtitle.
     File = 3,
     // The captions inside the video stream, listed once the first one plays.
     ClosedCaptions = 4,
   };
-  // Audio track ordinal in the file, and the native backend's id for it
-  // (0: not known). -1: unset.
+  // A track is known by its number in the file (media::AudioTrackInfo). Its
+  // place among its kind counts only where the number is 0, which an older WAM
+  // wrote, or is not in the file. Audio -1: unset.
   int audio_track = -1;
-  std::uint64_t audio_native_id = 0;
+  std::uint64_t audio_number = 0;
   Subtitle subtitle = Subtitle::Unset;
   int subtitle_index = 0;
+  // Saved as a record of its own (`subtitle`), like the loop below.
+  std::uint64_t subtitle_number = 0;
   std::string subtitle_file;
   double subtitle_delay = 0.0;
   // Percent, -1 unset.

@@ -145,7 +145,8 @@ int main(int argc, char **argv) {
     wam::qt::SubtitleSources tracks;
     wam::qt::SubtitleSources::Source embedded;
     embedded.label = QStringLiteral("Embedded");
-    embedded.mp4Track = 1;
+    embedded.number = 1;
+    embedded.timedText = true;
     embedded.filePath = std::filesystem::path(dir.path().toStdString()) / "absent.mp4";
     tracks.setEmbeddedTracks({embedded});
     const int sidecarId = tracks.addFileSource(
@@ -211,7 +212,7 @@ int main(int argc, char **argv) {
     const auto compose = [&dir](const char *name, const QByteArray &bytes) {
       wam::qt::SubtitleSources tracks;
       wam::qt::SubtitleSources::Source source;
-      source.matroskaTrack = 2;
+      source.number = 2;
       source.bitmapCodec = wam::media::subtitles::BitmapCodec::HdmvPgs;
       source.filePath = std::filesystem::path(dir.path().toStdString()) / name;
       std::ofstream(source.filePath, std::ios::binary).write(bytes.constData(), bytes.size());
@@ -255,7 +256,7 @@ int main(int argc, char **argv) {
       clusters += element("1f43b675", cluster);
     }
     wam::qt::SubtitleSources::Source source;
-    source.matroskaTrack = 2;
+    source.number = 2;
     source.bitmapCodec = wam::media::subtitles::BitmapCodec::HdmvPgs;
     source.filePath = std::filesystem::path(dir.path().toStdString()) / "long.mkv";
     const QByteArray file = drawable.first(40) +

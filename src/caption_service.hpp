@@ -87,8 +87,9 @@ struct CaptionTranslation {
 struct CaptionRequest {
   std::filesystem::path input;
   std::filesystem::path output_srt;
-  // Which of the input's audio tracks to caption, counted from zero.
-  int audio_track = 0;
+  // Which of the input's audio streams to caption, by FFmpeg's name for it
+  // behind "0:" (media::AudioTrackInfo::stream).
+  std::string audio_stream = "a:0";
   // How long the player says the input is, in seconds; 0 when it cannot.
   double duration = 0.0;
   CaptionTools tools;
@@ -169,7 +170,7 @@ struct CaptionStatus {
 // shell, so user paths cannot become shell syntax.
 std::vector<std::string> captionAudioArguments(const std::filesystem::path &input,
                                                const std::filesystem::path &wav,
-                                               int audio_track = 0);
+                                               const std::string &audio_stream = "a:0");
 std::vector<std::string>
 captionWhisperArguments(const std::filesystem::path &model,
                         const std::filesystem::path &wav,
@@ -186,9 +187,9 @@ captionDetectionArguments(const std::filesystem::path &model,
 // are often music. False when `wav` is no longer than that, or not one of ours.
 bool captionLanguageSample(const std::filesystem::path &wav,
                            const std::filesystem::path &sample);
-// Text subtitle stream `index`, counted among the file's subtitle streams, as
-// SubRip. Blocks on FFmpeg. Throws the reason when it cannot be read.
-std::string readSubtitleStream(const std::filesystem::path &input, int index,
+// A text subtitle stream by FFmpeg's name for it ("3", "s:1"), as SubRip. Blocks
+// on FFmpeg. Throws the reason when it cannot be read.
+std::string readSubtitleStream(const std::filesystem::path &input, const std::string &stream,
                                const detail::CancellationFlag &cancellation);
 
 // "movie.en.srt" beside "movie.srt", which is how players find a sidecar; the

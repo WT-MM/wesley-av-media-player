@@ -1,5 +1,6 @@
 #pragma once
 
+#include "media/audio_track_info.hpp"
 #include "media/chapters.hpp"
 #include "media/matroska_ebml.hpp"
 #include "media/subtitle_bitmap.hpp"
@@ -58,6 +59,9 @@ struct SubtitleTrackInfo {
 
 struct SubtitleTrackInventory {
   std::vector<SubtitleTrackInfo> tracks;
+  // The sound tracks, which the same pass meets. Without those that the file
+  // switches off.
+  std::vector<AudioTrackInfo> audio;
   // True when the file parsed far enough to trust `tracks`. False means "we
   // could not tell", which the caller must treat as "no subtitle tracks"
   // rather than as an error worth showing anyone.

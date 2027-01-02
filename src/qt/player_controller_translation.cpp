@@ -1,7 +1,6 @@
 #include "player_controller.hpp"
 
 #include "app_settings.hpp"
-#include "audio_tracks.hpp"
 #include "caption_languages.hpp"
 #include "media_url.hpp"
 #include "mpv_video_item.hpp"
@@ -163,20 +162,13 @@ void PlayerController::translateSubtitles(const QString &to) {
     return;
   }
   if (source.mpvSid > 0 && source.origin == SubtitleSources::Origin::Embedded && !source.generatedCues) {
-    // mpv keeps the text to itself. FFmpeg numbers the same streams in the
-    // same order.
+    // mpv keeps the text to itself.
     const auto input = localPath(source_);
     if (!input) {
       setLastNotice(QStringLiteral("Save this video on this computer first, then translate its subtitles."));
       return;
     }
-    int stream = 0;
-    for (const auto &each : subtitles_->sources()) {
-      if (each.id == source.id)
-        break;
-      stream += each.origin == SubtitleSources::Origin::Embedded;
-    }
-    request.subtitles = [input = *input, stream](const ::wam::detail::CancellationFlag &cancellation) {
+    request.subtitles = [input = *input, stream = source.stream](const ::wam::detail::CancellationFlag &cancellation) {
       auto parsed = media::subtitles::parseSubRip(::wam::readSubtitleStream(input, stream, cancellation));
       media::subtitles::finalizeCues(&parsed.cues, false);
       return std::move(parsed.cues);
@@ -203,7 +195,7 @@ void PlayerController::translateSubtitles(const QString &to) {
   translations_.push_back({source, to, translation_bridge_->key});
   showError({});
   setCaptionStatus(QStringLiteral("Reading the subtitles…"));
-  caption_job_ = CaptionJob{localPath(source_).value_or(std::filesystem::path()), source_, active_audio_track_};
+  caption_job_ = CaptionJob{localPath(source_).value_or(std::filesystem::path()), source_};
   caption_job_->translates = source;
   emit captioningChanged();
   startWorkPolling();

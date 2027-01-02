@@ -15,7 +15,7 @@
 #include "subtitle_bitmap_provider.hpp"
 #include "subtitle_sources.hpp"
 #include "chapter_list.hpp"
-#include "audio_tracks.hpp"
+#include "file_inventory.hpp"
 #include "transport_math.hpp"
 
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
@@ -121,51 +121,6 @@ QString captionTrackLabel(const std::string &language) {
   return QString::fromStdString(::wam::captionLanguageName(language) + " captions");
 }
 
-// The name one entry of the Subtitles menu carries. VLC-shaped: what the
-// container says the track IS, not what index it happens to occupy.
-QString subtitleLanguageName(const QString &code) {
-  if (code.isEmpty() || code == QStringLiteral("und"))
-    return {};
-  // QLocale understands both ISO 639-1 and 639-2 codes, which is every form a
-  // Matroska Language or an mpv `lang` field arrives in.
-  const QLocale locale(code);
-  if (locale.language() != QLocale::C &&
-      locale.language() != QLocale::AnyLanguage) {
-    return QLocale::languageToString(locale.language());
-  }
-  return code.toUpper();
-}
-
-QString subtitleSourceLabel(SubtitleSources::Origin origin,
-                            const QString &title, const QString &language,
-                            const std::filesystem::path &path,
-                            std::int64_t ordinal) {
-  switch (origin) {
-    case SubtitleSources::Origin::Generated:
-      return QStringLiteral("Generated Captions");
-    case SubtitleSources::Origin::External: {
-      const QString name =
-          path.empty() ? QString()
-                       : QString::fromStdString(path.filename().string());
-      return name.isEmpty() ? QStringLiteral("Loaded Subtitles") : name;
-    }
-    case SubtitleSources::Origin::Embedded:
-      break;
-  }
-  // A track Name is the only field an author writes for a human to read
-  // ("English (SDH)", "Forced Narrative"), so it wins outright when present.
-  const QString trimmed = title.trimmed();
-  const QString languageName = subtitleLanguageName(language);
-  if (!trimmed.isEmpty()) {
-    if (!languageName.isEmpty() && !trimmed.contains(languageName, Qt::CaseInsensitive))
-      return trimmed + QStringLiteral(" (") + languageName + QLatin1Char(')');
-    return trimmed;
-  }
-  if (!languageName.isEmpty())
-    return languageName;
-  return QStringLiteral("Track %1").arg(ordinal);
-}
-
 } // namespace
 
 PlayerController::PlayerController(QObject *parent)
@@ -227,9 +182,16 @@ PlayerController::PlayerController(QObject *parent)
     updateCurrentChapter();
     checkAbLoop();
   });
-  audio_list_ = std::make_unique<AudioTrackList>(this);
-  connect(audio_list_.get(), &AudioTrackList::changed, this,
-          [this] { refreshAudioTracks(); });
+  inventory_ = std::make_unique<FileInventory>(this);
+  connect(inventory_.get(), &FileInventory::tracksRead, this, [this] {
+    refreshAudioTracks();
+    const auto asked = std::exchange(awaiting_tracks_, std::nullopt);
+    if (!asked || !nativeRouteActive())
+      return; // or mpv has the file now, and lists its tracks itself
+    listNativeSubtitles(*asked != subtitle_selection_revision_);
+    noteFileMemoryChange(); // what changed meanwhile was not recorded
+  });
+  connect(inventory_.get(), &FileInventory::chaptersRead, chapters_.get(), &ChapterList::setFileChapters);
   for (const auto signal : {&PlayerController::activeAudioTrackChanged,
                             &PlayerController::activeSubtitleTrackChanged,
                             &PlayerController::subtitleDelayChanged,
@@ -456,6 +418,7 @@ bool PlayerController::beginRoutedFallbackOpen(
     routed.audio_ordinal = opening->audio_switch->index;
   } else if (source == source_ && !initial_audio_choice_) {
     routed.audio_ordinal = active_audio_track_;
+    handed_over_audio_ = AudioSwitch{active_audio_track_, audioTrackNumber(active_audio_track_)};
   }
   reattachSubtitlesToMpv();
   mpv_.beginRoutedOpen(source, routed);
@@ -505,7 +468,7 @@ void PlayerController::play() {
         const AudioSwitch wanted = *opening->audio_switch;
         requested_paused_ = false;
         updatePosition(replayPosition());
-        if (reopenNative(wanted.index, wanted.nativeId))
+        if (reopenNative(wanted.index, wanted.number))
           return;
       }
     }
@@ -1172,7 +1135,7 @@ void PlayerController::publishNativeMainPosition(double position) {
   // up owning this file, which is exactly when the Subtitles menu can be built
   // from the container instead of from mpv. Guarded so this is one boolean
   // test per drawn frame after the first.
-  if (subtitles_ && !reading_subtitles_ &&
+  if (subtitles_ && !awaiting_tracks_ &&
       !(subtitle_list_built_ && subtitle_list_built_->source == source_ &&
         subtitle_list_built_->native)) {
     refreshSubtitleSources();
@@ -1759,7 +1722,7 @@ void PlayerController::updateSubtitleForPosition() {
   // lists them can only appear once a caption byte has gone by. It is added
   // here, on the position tick, the first time the feed reports one: after the
   // file's own tracks, whose listing would drop it again.
-  if (caption_feed_ && nativeRouteActive() && !reading_subtitles_ &&
+  if (caption_feed_ && nativeRouteActive() && !awaiting_tracks_ &&
       caption_feed_->sawCaptions() && !subtitles_->hasClosedCaptionsSource()) {
     subtitles_->addClosedCaptionsSource();
     emit subtitleTracksChanged();
@@ -1796,8 +1759,7 @@ void PlayerController::resetSubtitlesForMediaChange() {
     caption_feed_->clear();
   subtitles_->clear();
   subtitle_list_built_.reset();
-  subtitle_read_.cancel();
-  reading_subtitles_ = false;
+  awaiting_tracks_.reset();
   sidecars_attached_for_.clear();
   discovering_sidecars_ = false; // clear() cancelled it.
   publishSubtitleText({});
@@ -1810,144 +1772,46 @@ void PlayerController::resetSubtitlesForMediaChange() {
 }
 
 void PlayerController::buildMpvSubtitleSources() {
-  std::vector<SubtitleSources::Source> tracks;
-  const std::int64_t count = mpv_.intProperty("track-list/count").value_or(0);
-  if (count <= 0) {
-    subtitles_->setEmbeddedTracks(std::move(tracks));
-    return;
-  }
-  // The flat sub-property idiom, not MPV_FORMAT_NODE: a node read would need
-  // mpv_free_node_contents, which is not in the resolved symbol table, and
-  // leaking the whole track list on every file open to avoid one loop is not
-  // a trade worth making.
-  const auto readString = [this](std::int64_t index,
-                                 const char *field) -> QString {
-    const QByteArray name = QByteArrayLiteral("track-list/") +
-                            QByteArray::number(index) + '/' + field;
-    return mpv_.stringProperty(name.constData()).value_or(QString());
-  };
-
-  for (std::int64_t index = 0; index < count; ++index) {
-    if (readString(index, "type") != QStringLiteral("sub"))
-      continue;
-    bool ok = false;
-    const std::int64_t sid = readString(index, "id").toLongLong(&ok);
-    if (!ok || sid <= 0)
+  std::vector<SubtitleSources::Source> sources;
+  for (const MpvTrack &track : mpvTracks()) {
+    if (track.type != QLatin1String("sub"))
       continue;
     SubtitleSources::Source source;
-    source.mpvSid = sid;
-    const QString codec = readString(index, "codec");
-    if (codec == QLatin1String("hdmv_pgs_subtitle"))
+    source.mpvSid = track.id;
+    source.number = track.number;
+    if (track.index)
+      source.stream = std::to_string(*track.index);
+    if (track.codec == QLatin1String("hdmv_pgs_subtitle"))
       source.bitmapCodec = media::subtitles::BitmapCodec::HdmvPgs;
-    else if (codec == QLatin1String("dvd_subtitle"))
+    else if (track.codec == QLatin1String("dvd_subtitle"))
       source.bitmapCodec = media::subtitles::BitmapCodec::VobSub;
-    source.language = readString(index, "lang");
-    source.defaultFlag = readString(index, "default") == QStringLiteral("yes");
-    source.forcedFlag = readString(index, "forced") == QStringLiteral("yes");
-    const bool external =
-        readString(index, "external") == QStringLiteral("yes");
-    const QString title = readString(index, "title");
-    const QString filename = readString(index, "external-filename");
-    source.origin = external ? SubtitleSources::Origin::External
-                             : SubtitleSources::Origin::Embedded;
-    if (!external) {
-      if (source.bitmapCodec == media::subtitles::BitmapCodec::HdmvPgs) source.format = QStringLiteral("PGS");
-      else if (source.bitmapCodec == media::subtitles::BitmapCodec::VobSub) source.format = QStringLiteral("VobSub");
-      else if (codec == QLatin1String("subrip")) source.format = QStringLiteral("SRT");
-      else if (codec == QLatin1String("mov_text")) source.format = QStringLiteral("Timed Text");
-      else source.format = codec.toUpper();
-    }
-    if (external && !filename.isEmpty()) {
-      const std::filesystem::path path = std::filesystem::path(
-          filename.toStdString());
-      source.filePath = path;
+    source.language = track.language;
+    source.defaultFlag = track.defaultFlag;
+    source.forcedFlag = track.forcedFlag;
+    source.filePath = track.file;
+    if (!track.external) {
+      source.format = source.isBitmap() ? subtitleFormatName({}, source.bitmapCodec)
+                      : track.codec == QLatin1String("subrip")   ? QStringLiteral("SRT")
+                      : track.codec == QLatin1String("mov_text") ? QStringLiteral("Timed Text")
+                                                                 : track.codec.toUpper();
+      source.label = subtitleTrackLabel(track.title, track.language, track.id);
+    } else if (std::find(generated_caption_files_.begin(), generated_caption_files_.end(), track.file) !=
+               generated_caption_files_.end()) {
       // Recognize this player's own caption output, so the menu says what the
       // user actually did rather than showing them a temp file name. Keyed on
       // the caption outputs specifically, NOT on the engine's attached files:
       // that list holds every `sub-add`ed path including files the user chose,
       // and calling one of those "Generated Captions" is simply false.
-      if (std::find(generated_caption_files_.begin(),
-                    generated_caption_files_.end(),
-                    path) != generated_caption_files_.end()) {
-        source.origin = SubtitleSources::Origin::Generated;
-      }
+      source.origin = SubtitleSources::Origin::Generated;
+      source.label = QStringLiteral("Generated Captions");
+    } else {
+      source.origin = SubtitleSources::Origin::External;
+      source.label = track.file.empty() ? QStringLiteral("Loaded Subtitles")
+                                        : QString::fromStdString(track.file.filename().string());
     }
-    source.label = subtitleSourceLabel(source.origin, title, source.language,
-                                       source.filePath, sid);
-    tracks.push_back(std::move(source));
+    sources.push_back(std::move(source));
   }
-  subtitles_->setEmbeddedTracks(std::move(tracks));
-}
-
-// Reads the file, so never on the GUI thread: a slow share can take seconds.
-static std::vector<SubtitleSources::Source>
-nativeSubtitleTracks(const std::optional<std::filesystem::path> &local) {
-  std::vector<SubtitleSources::Source> tracks;
-  if (local) {
-    // Header-only: EBML header, Info and Tracks, stopping at the first
-    // Cluster. This runs on every native open and must never become the
-    // whole-file walk the demuxer's pre-admission pass was written to avoid;
-    // that boundary is pinned by matroska_subtitles_test.
-    const auto inventory =
-        media::matroska::inspectMatroskaSubtitleTracks(*local);
-    std::size_t ordinal = 0;
-    for (const auto &track : inventory.tracks) {
-      ++ordinal;
-      SubtitleSources::Source source;
-      source.matroskaTrack = track.number;
-      source.codec = track.codec;
-      // PGS and VobSub tracks are listed like any other; the loader picks the
-      // bitmap lane from this field.
-      source.bitmapCodec = track.bitmapCodec;
-      using namespace media::subtitles;
-      switch (track.codec) {
-      case TextCodec::Ass: source.format = QStringLiteral("ASS"); break;
-      case TextCodec::Ssa: source.format = QStringLiteral("SSA"); break;
-      case TextCodec::SubRip: source.format = QStringLiteral("SRT"); break;
-      case TextCodec::WebVtt: source.format = QStringLiteral("WebVTT"); break;
-      case TextCodec::Unknown: break;
-      }
-      if (track.bitmapCodec == BitmapCodec::HdmvPgs) source.format = QStringLiteral("PGS");
-      if (track.bitmapCodec == BitmapCodec::VobSub) source.format = QStringLiteral("VobSub");
-      source.filePath = *local;
-      source.language = QString::fromStdString(track.language);
-      source.defaultFlag = track.defaultFlag;
-      source.forcedFlag = track.forcedFlag;
-      source.label = subtitleSourceLabel(
-          SubtitleSources::Origin::Embedded,
-          QString::fromStdString(track.name), source.language, {},
-          static_cast<std::int64_t>(ordinal));
-      tracks.push_back(std::move(source));
-    }
-
-    // MP4/MOV timed text (tx3g, "mov_text"). Bounded exactly like the
-    // Matroska pass above: it reads the 'moov' box and walks the sample
-    // TABLE, never a sample payload, so its cost does not scale with the
-    // file. A file is one container or the other, so at most one of these two
-    // passes ever finds anything; the other reads a header and declines.
-    const auto mp4Inventory = media::mp4::inspectMp4SubtitleTracks(*local);
-    for (const auto &track : mp4Inventory.tracks) {
-      // A 'clcp' closed-caption TRACK is enumerated by the inspector but is
-      // not decodable yet; listing it would put a dead entry in the menu.
-      if (track.kind != media::mp4::SubtitleTrackKind::Tx3gText) {
-        continue;
-      }
-      ++ordinal;
-      SubtitleSources::Source source;
-      source.mp4Track = track.trackId;
-      source.filePath = *local;
-      source.language = QString::fromStdString(track.language);
-      source.format = QStringLiteral("Timed Text");
-      source.defaultFlag = track.enabled;
-      source.forcedFlag = false;
-      source.label = subtitleSourceLabel(
-          SubtitleSources::Origin::Embedded,
-          QString::fromStdString(track.name), source.language, {},
-          static_cast<std::int64_t>(ordinal));
-      tracks.push_back(std::move(source));
-    }
-  }
-  return tracks;
+  subtitles_->setEmbeddedTracks(std::move(sources));
 }
 
 void PlayerController::applySubtitleDefaultPolicy() {
@@ -1977,18 +1841,15 @@ void PlayerController::refreshSubtitleSources() {
   if (!native && mpv_.intProperty("track-list/count").value_or(0) == 0) return;
   if (!native)
     return listSubtitleSources(false, false, [this] { buildMpvSubtitleSources(); });
-  if (reading_subtitles_)
-    return;
-  reading_subtitles_ = true;
-  subtitle_read_.start(this, [media = localPath(source_)] { return nativeSubtitleTracks(media); },
-                       [this, selection = subtitle_selection_revision_](auto tracks) {
-    reading_subtitles_ = false;
-    if (!nativeRouteActive())
-      return; // mpv has the file now, and lists its tracks itself
-    listSubtitleSources(true, selection != subtitle_selection_revision_,
-                        [&] { subtitles_->setEmbeddedTracks(std::move(tracks)); });
-    noteFileMemoryChange(); // what changed meanwhile was not recorded
-  });
+  if (inventory_->tracks())
+    return listNativeSubtitles(false);
+  if (!awaiting_tracks_)
+    awaiting_tracks_ = subtitle_selection_revision_;
+}
+
+void PlayerController::listNativeSubtitles(bool chosen) {
+  listSubtitleSources(true, chosen,
+                      [this] { subtitles_->setEmbeddedTracks(inventory_->tracks()->text); });
 }
 
 void PlayerController::listSubtitleSources(bool native, bool chosen,
@@ -2005,35 +1866,7 @@ void PlayerController::listSubtitleSources(bool native, bool chosen,
   const SubtitleSources::Source previous_source =
       had_selection ? *previous : SubtitleSources::Source{};
 
-  // Another route knows the file's own tracks by other numbers. What points at
-  // one is found again by its place among them; a file, by its path.
-  const auto placeOf = [this](const SubtitleSources::Source &wanted) {
-    int place = 0;
-    for (const auto &track : subtitles_->sources()) {
-      if (track.origin != SubtitleSources::Origin::Embedded) continue;
-      if (track.matches(wanted)) return place;
-      ++place;
-    }
-    return -1;
-  };
-  const auto trackAt = [this](const SubtitleSources::Source &wanted, int place) -> const SubtitleSources::Source * {
-    for (const auto &track : subtitles_->sources())
-      if (track.origin == wanted.origin &&
-          (track.origin == SubtitleSources::Origin::Embedded
-               ? place-- == 0
-               : track.filePath == wanted.filePath && track.generatedKey == wanted.generatedKey))
-        return &track;
-    return nullptr;
-  };
-  // The selection, and what translations were made from.
-  int previous_place = -1;
-  std::vector<std::pair<SubtitleSources::Source *, int>> originals;
   if (same_media && !rebuild_only) {
-    previous_place = placeOf(previous_source);
-    for (Translation &made : translations_)
-      originals.emplace_back(&made.from, placeOf(made.from));
-    if (caption_job_ && caption_job_->source == source_ && caption_job_->translates)
-      originals.emplace_back(&*caption_job_->translates, placeOf(*caption_job_->translates));
     for (const auto &track : subtitles_->sources())
       if (track.origin != SubtitleSources::Origin::Embedded && !native && !track.generatedCues &&
           QFileInfo(displayPath(track.filePath)).isFile())
@@ -2042,9 +1875,7 @@ void PlayerController::listSubtitleSources(bool native, bool chosen,
     publishSubtitleText({});
   }
   build();
-  for (const auto &[original, place] : originals)
-    if (const auto *track = trackAt(*original, place))
-      *original = *track;
+  const int remapped = had_selection ? subtitles_->remap(previous_source) : SubtitleSources::kOffId;
 
   subtitle_list_built_ = SubtitleListStamp{source_, native};
   emit subtitleTracksChanged();
@@ -2052,9 +1883,6 @@ void PlayerController::listSubtitleSources(bool native, bool chosen,
   if (rebuild_only) {
     // A `sub-add` added an entry; the selection the user already made stands
     // unless the source it named is gone.
-    const int remapped =
-        had_selection ? subtitles_->remap(previous_source)
-                      : SubtitleSources::kOffId;
     if (remapped != subtitles_->activeId()) {
       subtitles_->setActiveId(remapped);
       subtitles_->noteSelected(remapped);
@@ -2063,14 +1891,10 @@ void PlayerController::listSubtitleSources(bool native, bool chosen,
     attachSidecarSubtitles(chosen);
     return;
   }
-  if (same_media && !had_selection) {
-    applySubtitleTrack(SubtitleSources::kOffId);
-  } else if (same_media) {
-    const auto *track = trackAt(previous_source, previous_place);
-    applySubtitleTrack(track ? track->id : SubtitleSources::kOffId);
-  } else {
+  if (same_media)
+    applySubtitleTrack(remapped);
+  else
     applySubtitleDefaultPolicy();
-  }
   emit activeSubtitleTrackChanged();
   attachSidecarSubtitles(chosen);
 }
@@ -2094,7 +1918,7 @@ void PlayerController::refreshEngineChapters() {
     if (!time || !std::isfinite(*time) || *time < 0.0 || *time > 1.0e9)
       continue;
     media::chapters::Chapter chapter;
-    chapter.startNanoseconds = static_cast<std::int64_t>(*time * 1.0e9);
+    chapter.startNanoseconds = std::llround(*time * 1.0e9);
     chapter.title = media::chapters::sanitizeTitle(
         mpv_.stringProperty((prefix + "title").constData())
             .value_or(QString())
@@ -2585,10 +2409,7 @@ bool PlayerController::refuseUnexportable() {
   edits.flip_vertical = video_flip_v_;
   edits.in_seconds = trim_in_;
   edits.out_seconds = trim_out_;
-  // The list is in file order, like FFmpeg's. In a transport stream with
-  // several programs it holds only the playing one's tracks, so a later
-  // program would need mapping by stream id instead.
-  edits.audio_track = std::max(0, active_audio_track_);
+  edits.audio_stream = activeAudioStream();
   return edits;
 }
 
@@ -2879,11 +2700,12 @@ void PlayerController::generateCaptions() {
 }
 
 PlayerController::CaptionSubject PlayerController::captionSubject() const {
-  return {source_, duration_, std::max(active_audio_track_, 0), captionLanguage(), captionTranslation()};
+  return {source_, duration_, audioTrackNumber(active_audio_track_), activeAudioStream(), captionLanguage(),
+          captionTranslation()};
 }
 
 QString PlayerController::captionLanguage() const {
-  if (chosen_caption_language_ && chosen_caption_language_->first == active_audio_track_)
+  if (chosen_caption_language_ && chosen_caption_language_->first == audioTrackNumber(active_audio_track_))
     return chosen_caption_language_->second;
   const auto track = static_cast<std::size_t>(std::max(active_audio_track_, 0));
   return active_audio_track_ >= 0 && track < audio_tracks_.size() ? audio_tracks_[track].language
@@ -2893,7 +2715,7 @@ QString PlayerController::captionLanguage() const {
 void PlayerController::setCaptionLanguage(const QString &code) {
   if (captionLanguage() == code)
     return;
-  chosen_caption_language_ = {active_audio_track_, code};
+  chosen_caption_language_ = {audioTrackNumber(active_audio_track_), code};
   emit captionLanguageChanged();
 }
 
@@ -2963,7 +2785,7 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
     return;
   }
 
-  const auto [media, duration, audio_track, language, translation] = requested.value_or(captionSubject());
+  const auto [media, duration, audio, audio_stream, language, translation] = requested.value_or(captionSubject());
   const auto input = localPath(media);
   const auto output = localPath(destination);
   if (!input) {
@@ -2981,7 +2803,7 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   request.output_srt = *output;
   // By position, as mpv and the native readers list them. A track those
   // readers skip (one disabled in its file) would shift the later ones.
-  request.audio_track = audio_track;
+  request.audio_stream = audio_stream;
   request.duration = duration;
   request.tools = ::wam::findCaptionTools(nullptr);
   request.tools.better_model = CaptionModelDownload::installedModel();
@@ -3028,7 +2850,7 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
 
   showError({});
   setCaptionStatus(QStringLiteral("Preparing on-device captions…"));
-  beginCaptionJob(*input, media, audio_track);
+  beginCaptionJob(*input, media, audio);
   startWorkPolling();
 }
 
@@ -3056,8 +2878,8 @@ void PlayerController::endExportJob() noexcept {
   emit exportingChanged();
 }
 
-void PlayerController::beginCaptionJob(std::filesystem::path input, const QUrl &source, int audio_track) {
-  caption_job_ = CaptionJob{std::move(input), source, audio_track};
+void PlayerController::beginCaptionJob(std::filesystem::path input, const QUrl &source, std::uint64_t audio) {
+  caption_job_ = CaptionJob{std::move(input), source, audio};
   emit captioningChanged();
 }
 
@@ -3179,7 +3001,7 @@ void PlayerController::pollBackgroundWork() {
       caption_job_->current = path && pathsReferToSameFile(caption_job_->input, *path);
     }
     const bool current = caption_job_->current;
-    if (const std::pair heard{caption_job_->audio_track, QString::fromStdString(status.language)};
+    if (const std::pair heard{caption_job_->audio, QString::fromStdString(status.language)};
         current && status.language_detected && detected_caption_language_ != heard) {
       detected_caption_language_ = heard;
       emit captionLanguageChanged();
@@ -3465,10 +3287,14 @@ void PlayerController::updateSource(const QUrl &source) {
   else if (std::holds_alternative<MediaEmpty>(media_phase_))
     setMediaPhase(MediaLoaded{});
   resetSubtitlesForMediaChange();
-  // The file's chapters are read whichever route ends up playing it; mpv's
-  // own list arrives separately (refreshEngineChapters).
-  chapters_->reset(source_.isEmpty() ? std::nullopt : localPath(source_));
-  resetAudioTracksForMediaChange();
+  clearTrackSwitchPicture();
+  handed_over_audio_.reset();
+  // Read whichever route ends up playing the file; mpv's own lists arrive
+  // separately (mpvTracks, refreshEngineChapters).
+  chapters_->reset();
+  inventory_->read(source_.isEmpty() ? std::nullopt : localPath(source_),
+                   native_ ? native_->audioTrackProbe() : nullptr);
+  refreshAudioTracks();
   chosen_caption_language_.reset();
   detected_caption_language_ = {};
   emit captionLanguageChanged();

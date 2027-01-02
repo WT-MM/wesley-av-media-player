@@ -114,6 +114,10 @@ public:
   const char *codecName(unsigned) const noexcept;
   // A stream metadata tag ("language", "title"), or empty.
   std::string streamTag(unsigned, const char *key) const;
+  // What names a stream for good: the container's own number. Where it has
+  // none, which shows in a 0 among them, the position in the file from 1. mpv's
+  // list is numbered by the same rule (PlayerController::mpvTracks).
+  std::uint64_t trackNumber(unsigned) const noexcept;
   const char *formatName() const noexcept;
 
 private:

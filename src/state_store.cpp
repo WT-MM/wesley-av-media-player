@@ -201,7 +201,7 @@ bool parseMemory(std::string_view line, PersistentState& state,
   trim(line);
   if (!line.empty()) return false;
   memory.audio_track = static_cast<int>(std::clamp<long long>(audio, -1, kMaximumRememberedTrack));
-  memory.audio_native_id = audio_id;
+  memory.audio_number = audio_id;
   memory.subtitle = static_cast<FileMemory::Subtitle>(std::clamp(subtitle, 0, 4));
   memory.subtitle_index = subtitle_index;
   memory.subtitle_delay = delay;
@@ -229,6 +229,18 @@ bool parseLoop(std::string_view line, PersistentState& state) {
   found->second.loop_end = end;
   found->second = StateStore::clamped(std::move(found->second));
   return true;
+}
+
+// The number of the chosen subtitle track of a file whose `memory` record came
+// before it.
+void parseSubtitleNumber(std::string_view line, PersistentState& state) {
+  std::string source;
+  unsigned long long number = 0;
+  if (!parseQuotedSource(line, source) || !parseNumber(line, number)) return;
+  const auto found = state.file_memories.find(source);
+  if (found == state.file_memories.end()) return;
+  found->second.subtitle_number = number;
+  found->second = StateStore::clamped(std::move(found->second));
 }
 
 // The turn of a file whose `memory` record came before it. Anything but a
@@ -317,6 +329,10 @@ bool parseRecord(std::string_view line, PersistentState& state,
   if (key == "memory")
     return parseMemory(line, state, memory_records, memory_bytes);
   if (key == "loop") return parseLoop(line, state);
+  if (key == "subtitle") {
+    parseSubtitleNumber(line, state);
+    return true;
+  }
   if (key == "rotation") {
     parseRotation(line, state);
     return true;
@@ -628,9 +644,11 @@ bool StateStore::save() const {
     for (const auto* entry : memories) {
       const FileMemory& m = entry->second;
       output << "memory " << std::quoted(entry->first) << ' ' << m.audio_track << ' '
-             << m.audio_native_id << ' ' << static_cast<int>(m.subtitle) << ' '
+             << m.audio_number << ' ' << static_cast<int>(m.subtitle) << ' '
              << m.subtitle_index << ' ' << m.subtitle_delay << ' ' << m.volume << ' '
              << m.speed << ' ' << std::quoted(m.subtitle_file) << '\n';
+      if (m.subtitle_number != 0)
+        output << "subtitle " << std::quoted(entry->first) << ' ' << m.subtitle_number << '\n';
       if (m.loop_end > 0.0)
         output << "loop " << std::quoted(entry->first) << ' ' << m.loop_start << ' '
                << m.loop_end << '\n';
@@ -685,7 +703,7 @@ void StateStore::forget(const std::string& source) { state_.positions.erase(sour
 
 FileMemory StateStore::clamped(FileMemory m) {
   m.audio_track = std::clamp(m.audio_track, -1, kMaximumRememberedTrack);
-  if (m.audio_track < 0) m.audio_native_id = 0;
+  if (m.audio_track < 0) m.audio_number = 0;
   if (m.subtitle < FileMemory::Subtitle::Unset || m.subtitle > FileMemory::Subtitle::ClosedCaptions)
     m.subtitle = FileMemory::Subtitle::Unset;
   m.subtitle_index = std::clamp(m.subtitle_index, 0, kMaximumRememberedTrack);
@@ -698,7 +716,10 @@ FileMemory StateStore::clamped(FileMemory m) {
     m.subtitle_file.clear();
   if (m.subtitle == FileMemory::Subtitle::File && m.subtitle_file.empty())
     m.subtitle = FileMemory::Subtitle::Unset;
-  if (m.subtitle != FileMemory::Subtitle::Embedded) m.subtitle_index = 0;
+  if (m.subtitle != FileMemory::Subtitle::Embedded) {
+    m.subtitle_index = 0;
+    m.subtitle_number = 0;
+  }
   m.subtitle_delay = std::isfinite(m.subtitle_delay)
                          ? std::clamp(m.subtitle_delay, -kMaximumRememberedSubtitleDelay,
                                       kMaximumRememberedSubtitleDelay)

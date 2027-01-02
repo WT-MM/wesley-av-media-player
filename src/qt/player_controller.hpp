@@ -45,7 +45,7 @@ class PlayerControllerTestAccess;
 class PlayerCoreTestAccess;
 #endif
 class ChapterList;
-class AudioTrackList;
+class FileInventory;
 
 } // namespace wam::qt
 
@@ -416,9 +416,9 @@ public:
   static constexpr double kMaximumAudioDelay = 10.0;
   [[nodiscard]] double audioDelay() const { return audio_delay_; }
   [[nodiscard]] bool audioDelayAvailable() const;
-  // The native id of audio track `index` (AudioTrackInfo::nativeId), 0 when
-  // none is known.
-  [[nodiscard]] std::uint64_t audioTrackNativeId(int index) const;
+  // The number of audio track `index` in the file (AudioTrackInfo::number), 0
+  // when there is no such track.
+  [[nodiscard]] std::uint64_t audioTrackNumber(int index) const;
   // What the per-file memory keeps for the current file right now (the
   // window stores it on fileMemoryChanged).
   [[nodiscard]] ::wam::FileMemory fileMemory() const;
@@ -980,9 +980,10 @@ private:
   void attachDroppedSubtitles(bool select);
   QUrl sidecars_attached_for_;
   bool discovering_sidecars_ = false;
-  // The native list waits for this read of the container's own tracks.
-  LatestFileRead subtitle_read_;
-  bool reading_subtitles_ = false;
+  // Set while the native subtitle list waits for the file to be read: the
+  // choices made by then, as subtitle_selection_revision_ counts them.
+  std::optional<quint64> awaiting_tracks_;
+  void listNativeSubtitles(bool chosen);
   quint64 subtitle_selection_revision_ = 0;
   // The selection a just-attached subtitle file took over from, until the
   // next selection: it comes back if the file cannot be read.
@@ -1089,7 +1090,8 @@ private:
   struct CaptionSubject {
     QUrl source;
     double duration = 0.0;
-    int audio_track = 0;
+    std::uint64_t audio = 0;  // The track's number, and FFmpeg's name for it.
+    std::string audio_stream;
     QString language;
     QString translation;
   };
@@ -1102,7 +1104,7 @@ private:
   void endExportJob() noexcept;
   // A live generated track of `media`, fed by the bridge from any thread.
   std::shared_ptr<CaptionLiveBridge> addLiveTrack(const QUrl &media);
-  void beginCaptionJob(std::filesystem::path input, const QUrl &source, int audio_track);
+  void beginCaptionJob(std::filesystem::path input, const QUrl &source, std::uint64_t audio);
   void endCaptionJob();
   void startWorkPolling();
   void pollBackgroundWork();
@@ -1159,24 +1161,41 @@ private:
   std::unique_ptr<SubtitleSources> subtitles_;
   std::unique_ptr<ChapterList> chapters_;
   // --- audio tracks (player_controller_audio.cpp) -------------------------
+  // What WAM's own readers found in the file. The native engine's lists.
+  std::unique_ptr<FileInventory> inventory_;
+  // One row of mpv's track-list. Its lists.
+  struct MpvTrack {
+    QString type;
+    std::int64_t id = 0;
+    std::uint64_t number = 0;  // AudioTrackInfo::number; 0 for an added file.
+    std::optional<std::int64_t> index;  // Of the stream, as FFmpeg counts.
+    QString language, title, codec;
+    unsigned channels = 0;
+    bool defaultFlag = false, forcedFlag = false, external = false;
+    std::filesystem::path file;  // The added one.
+  };
+  [[nodiscard]] std::vector<MpvTrack> mpvTracks() const;
   struct AudioTrackEntry {
     QString label;
-    std::int64_t mpvAid = 0;
-    std::uint64_t nativeId = 0;
-    QString language;  // captionLanguageFromTag
+    std::uint64_t number = 0;
+    std::string stream;     // AudioTrackInfo::stream
+    std::int64_t aid = 0;   // mpv's own number while it plays, else 0.
+    QString language;       // captionLanguageFromTag
     bool operator==(const AudioTrackEntry &) const = default;
   };
-  std::unique_ptr<AudioTrackList> audio_list_;
   std::vector<AudioTrackEntry> audio_tracks_;
+  [[nodiscard]] std::string activeAudioStream() const;
   int active_audio_track_ = -1;
   // A native audio-track re-open in flight: what was asked for, and where
   // and how the file was playing.
   struct AudioSwitch {
     int index = -1;
-    std::uint64_t nativeId = 0;
+    std::uint64_t number = 0;
     double position = 0.0;
     bool paused = false;
   };
+  // The track that played when mpv took the file over, until mpv lists its own.
+  std::optional<AudioSwitch> handed_over_audio_;
   void clearTrackSwitchPicture();
   QString track_switch_picture_;
   quint64 track_switch_serial_ = 0;
@@ -1184,12 +1203,11 @@ private:
   double audio_delay_ = 0.0;
   bool audio_delay_available_ = false;
   void applyMpvAudioDelay();
-  void resetAudioTracksForMediaChange();
   void refreshAudioTracks();
   void finishNativeAudioSwitch();
   // Re-opens the native session at the current position and play state,
-  // preferring audio track `index` (nativeId 0: no preference, no check).
-  bool reopenNative(int index, std::uint64_t nativeId);
+  // preferring audio track `index` (number 0: no preference, no check).
+  bool reopenNative(int index, std::uint64_t number);
   QString mpv_audio_device_ = QStringLiteral("auto");
   NativeEngine::OutputDevice native_output_;
   // --- per-file memory (player_controller_audio.cpp) ----------------------
@@ -1287,8 +1305,8 @@ private:
   QString caption_status_;
   // What the user chose and what listening found, each about one audio track of
   // the current file.
-  std::optional<std::pair<int, QString>> chosen_caption_language_;
-  std::pair<int, QString> detected_caption_language_;
+  std::optional<std::pair<std::uint64_t, QString>> chosen_caption_language_;
+  std::pair<std::uint64_t, QString> detected_caption_language_;
   quint64 generated_tracks_ = 0;
 
   bool paused_ = true;
@@ -1343,7 +1361,7 @@ private:
     // Whether `source` is that input: compared once per source, not on every
     // poll, because the files may be on a slow drive.
     QUrl source;
-    int audio_track = 0;
+    std::uint64_t audio = 0;  // The track that is captioned, by its number.
     bool current = true;
     bool download_prompted = false;
     bool pack_prompted = false;

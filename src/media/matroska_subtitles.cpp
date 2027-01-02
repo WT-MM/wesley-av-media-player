@@ -25,7 +25,8 @@ namespace {
 using subtitles::Cue;
 using subtitles::TextCodec;
 
-constexpr std::uint64_t kSubtitleTrackType{0x11};
+constexpr std::uint64_t kVideoTrackType{1}, kAudioTrackType{2}, kSubtitleTrackType{0x11},
+    kMetadataTrackType{0x21};
 // One text Block. Generous next to a subtitle line, tiny next to a video
 // frame, and it bounds what a malformed file can make us allocate per cue.
 constexpr std::size_t kMaximumSubtitleBlockBytes{64U * 1024U};
@@ -102,6 +103,20 @@ class HeadVisitor final : public Visitor {
                              .selected = entry.number == wanted_});
       if (entry.number == wanted_)
         track = entry;
+      // FFmpeg has a stream for each of these kinds, and for no other.
+      if (entry.type == kVideoTrackType || entry.type == kAudioTrackType ||
+          entry.type == kSubtitleTrackType || entry.type == kMetadataTrackType)
+        ++streams;
+      if (entry.type == kAudioTrackType && entry.enabled && audio.size() < kMaximumAudioTracks)
+        audio.push_back({.number = entry.number,
+                         .stream = std::to_string(streams - 1),
+                         .language = inlineString(entry.language),
+                         .title = entry.name ? readText(*entry.name) : std::string(),
+                         .codec = inlineString(entry.codecId),
+                         .channels = entry.audio ? static_cast<unsigned>(std::min<std::uint64_t>(
+                                                       entry.audio->channels, 64))
+                                                 : 0U,
+                         .defaultFlag = entry.defaultTrack});
       if (entry.type != kSubtitleTrackType)
         return VisitorAction::Continue;
       SubtitleTrackInfo info;
@@ -149,6 +164,8 @@ class HeadVisitor final : public Visitor {
   std::uint8_t sizeWidth{8};
   std::uint64_t timestampScaleNanoseconds{1'000'000};
   std::vector<SubtitleTrackInfo> tracks;
+  std::vector<AudioTrackInfo> audio;
+  std::size_t streams{0};
   // A row for every track of the file, which the Cluster walk insists on.
   std::vector<TrackConstraint> constraints;
   std::optional<TrackEntry> track;
@@ -316,7 +333,7 @@ SubtitleTrackInventory inspectMatroskaSubtitleTracks(
   HeadVisitor head(reader);
   if (!readHead(reader, head, cancellation))
     return {};
-  return {.tracks = std::move(head.tracks), .valid = true};
+  return {.tracks = std::move(head.tracks), .audio = std::move(head.audio), .valid = true};
 }
 
 // ---------------------------------------------------------------------------

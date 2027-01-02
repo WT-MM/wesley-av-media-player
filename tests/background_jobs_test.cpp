@@ -429,8 +429,8 @@ void writeSpanishFilm(const fs::path &path) {
   writeFile(path, std::string(reinterpret_cast<const char *>(film.data()), film.size()));
 }
 
-// Native playback gives up and mpv takes over, which knows the same tracks by
-// other numbers. A translation still belongs to the track it was made from.
+// Native playback gives up and mpv takes over, which lists the same tracks. A
+// translation still belongs to the track it was made from.
 void translatedAcrossRoutes() {
   using Kind = wam::FileMemory::Subtitle;
   Scene scene;
@@ -440,7 +440,7 @@ void translatedAcrossRoutes() {
   writeSpanishFilm(scene.first);
   std::vector<wam::qt::SubtitleSources::Source> native(2), mpv(2);
   for (int i = 0; i < 2; ++i) {
-    native[i].matroskaTrack = i == 0 ? 7 : 2;
+    native[i].number = mpv[i].number = i == 0 ? 7 : 2;
     native[i].codec = wam::media::subtitles::TextCodec::SubRip;
     native[i].filePath = scene.first;
     mpv[i].mpvSid = i + 1;
@@ -495,7 +495,7 @@ void translatedWhileReading() {
   Access::setTranslator(controller, std::make_shared<FakeTranslator>());
   writeSpanishFilm(scene.first);
   wam::qt::SubtitleSources::Source source;
-  source.matroskaTrack = 2;
+  source.number = 2;
   source.codec = wam::media::subtitles::TextCodec::SubRip;
   source.filePath = scene.first;
   source.language = "spa";
