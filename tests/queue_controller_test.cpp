@@ -102,6 +102,27 @@ int main(int argc, char **argv) {
     EXPECT(queue.repeatMode() == 1);
     settings.setAtEnd(1);
   }
+  // One file alone comes round again under either repeat: mpv is told to do it
+  // itself, which leaves no gap. With another file to go to it is not.
+  {
+    PlayerController player;
+    REQUIRE(PlayerControllerTestAccess::initializeEngine(player));
+    PlayQueueController queue(player, settings);
+    const auto mpvRepeats = [&](const QString &value) {
+      return waitUntil([&] { return PlayerControllerTestAccess::mpvString(player, "loop-file") == value; },
+                       std::chrono::seconds(5));
+    };
+    queue.setRepeatMode(2);
+    PlayerControllerTestAccess::setSource(player, QUrl("wam-test://alone"));
+    EXPECT(queue.count() == 1 && mpvRepeats("inf"));
+    REQUIRE(queue.openUrls({a, b}));
+    EXPECT(queue.repeatMode() == 2 && mpvRepeats("no"));
+    PlayerControllerTestAccess::setSource(player, a);
+    REQUIRE(queue.clear() && queue.count() == 1);
+    EXPECT(mpvRepeats("inf"));
+    queue.setRepeatMode(0);
+    EXPECT(mpvRepeats("no"));
+  }
   for (int i = 0; i < 9; ++i)
     queue.addFolder(QUrl::fromLocalFile(dir.path()));
   EXPECT(player.lastNotice().contains("folder", Qt::CaseInsensitive));
