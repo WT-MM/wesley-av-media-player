@@ -30,6 +30,7 @@ struct Film {
   bool native{true};
   bool known{true};  // WAM's own readers know the container
   bool captions{false};
+  double silent_picture{0};  // the sound goes on for this long after the last picture
 };
 [[nodiscard]] Film film(const std::string& name);
 [[nodiscard]] Source source(const std::string& name);
@@ -57,6 +58,7 @@ class World {
     Device device;  // that it plays on
     Facts facts;
     double position{0};
+    double shown{0};  // as it was last said
     std::uint32_t entry{1};
     bool up{false}, ended{false}, silent{false};
   };

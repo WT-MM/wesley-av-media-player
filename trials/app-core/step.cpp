@@ -157,6 +157,8 @@ struct Step {
     if (e.to) went(*e.to, "23: a drag does not end where it was let go");
     else {
       may = kPosition | kPlay;
+      if (ready() && told->seek == 0) stands();
+      if (ready() && told->end_due && told->seek == 0) return;
       need(!effect<effect::Seek>(), "23: a drag that was called off seeks");
     }
   }
@@ -420,7 +422,29 @@ struct Step {
     may = kPosition;
     if (std::isfinite(e.seconds) && !dragging && told->opened) need(near(is()->position, inside(e.seconds)), "20: here is not where the seek landed");
   }
-  void on(const event::SeekFailed& e) { if (current(e.session) && told->seek == e.seek && e.seek != 0) may = kPosition; else need(said.empty(), "17: the answer to an older seek counts"); }
+  void on(const event::SeekFailed& e) {
+    if (!current(e.session) || told->seek != e.seek || e.seek == 0) return need(said.empty(), "17: the answer to an older seek counts");
+    may = kPosition;
+    if (!dragging) stands();
+  }
+  // Nothing is on any more, and the engine may stand at its end.
+  void stands() {
+    if (told->end_due) return ended();
+    if (!told->at_end) return;
+    may |= kPlay;
+    need(is()->ended && !is()->playing && !effect<effect::Seek>(), "27: the engine stands at the end, and the file is not shown as ended");
+  }
+  // Rule 27: the end counts, now or after all.
+  void ended() {
+    may = kPlay | kPosition | kQueue;
+    if (!was()->playing) return need(!is()->playing && !effect<effect::Seek>() && !effect<effect::OpenEntry>(), "27: a paused file goes on at the end");
+    need(!is()->playing || effect<effect::Seek>(), "27: still playing after the end");
+    if (const auto* loop = std::get_if<loop::Between>(&was()->loop.value); loop && !dragging && told->seek == 0 && was()->position >= loop->a &&
+                                                                            (was()->position < loop->b || (was()->duration > 0 && loop->b >= was()->duration - 0.05)))
+      need(effect<effect::Seek>() && near(effect<effect::Seek>()->to, loop->a), "27, 31: the end does not go back to the loop");
+    else if (after.repeat == Repeat::One && !std::holds_alternative<loop::Between>(was()->loop.value)) need(effect<effect::Seek>() && effect<effect::Seek>()->to == 0, "27: the file does not repeat");
+    need(is()->playing || is()->ended, "27: stopped but not ended");
+  }
   void on(const event::PreviewDone& e) {
     if (!current(e.session)) return;
     if (told->preview != e.seek || e.seek == 0) return need(said.empty(), "22: the answer to an older preview counts");
@@ -428,14 +452,7 @@ struct Step {
   void on(const event::Ended& e) {
     if (!current(e.session) || !told->opened) return;
     if (told->seek != 0 || dragging) return need(said.empty(), "27: an end during a seek or drag counts");
-    may = kPlay | kPosition | kQueue;
-    if (!was()->playing) return need(!is()->playing && !effect<effect::Seek>() && !effect<effect::OpenEntry>(), "27: a paused file goes on at the end");
-    need(!is()->playing || effect<effect::Seek>(), "27: still playing after the end");
-    if (const auto* loop = std::get_if<loop::Between>(&was()->loop.value); loop && was()->position >= loop->a &&
-                                                                            (was()->position < loop->b || (was()->duration > 0 && loop->b >= was()->duration - 0.05)))
-      need(effect<effect::Seek>() && near(effect<effect::Seek>()->to, loop->a), "27, 31: the end does not go back to the loop");
-    else if (after.repeat == Repeat::One) need(effect<effect::Seek>() && effect<effect::Seek>()->to == 0, "27: the file does not repeat");
-    need(is()->playing || is()->ended, "27: stopped but not ended");
+    ended();
   }
   void on(const event::Failed& e) {
     if (!current(e.session)) return;

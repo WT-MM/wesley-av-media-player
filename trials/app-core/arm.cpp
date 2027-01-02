@@ -113,17 +113,29 @@ void Core::note(const Event& event, const View& before) {
       if (told_->opened ? told_->entry < each.entry && told_->entry != 0 : owed_ && std::abs(*owed_ - told_->at) < 1e-9) owed_.reset();
       heard_ = std::isfinite(each.at) ? std::max(each.at, 0.0) : 0;
       told_->pictured.reset();
+      told_->at_end = told_->end_due = false;
       told_->opened = true;
       told_->facts = each.facts;
       told_->entry = each.entry;
       told_->seek = told_->preview = 0;
     } else if constexpr (std::is_same_v<E, event::SeekDone> || std::is_same_v<E, event::SeekFailed>) {
       if (ours(each.session)) {
+        if constexpr (std::is_same_v<E, event::SeekDone>) told_->at_end = told_->end_due = false;
         if constexpr (requires { each.seconds; }) if (std::isfinite(each.seconds)) heard_ = std::max(each.seconds, 0.0);
-        if (each.seek != 0 && told_->seek == each.seek) told_->seek = 0, owed_.reset();
+        if (each.seek != 0 && told_->seek == each.seek) {
+          told_->seek = 0;
+          owed_.reset();
+          if (!dragging_) told_->end_due = false;  // it counts in this answer
+        }
       }
     } else if constexpr (std::is_same_v<E, event::At>) {
-      if (ours(each.session) && told_->opened && std::isfinite(each.seconds)) heard_ = std::max(each.seconds, 0.0);
+      if (ours(each.session) && told_->opened && std::isfinite(each.seconds)) heard_ = std::max(each.seconds, 0.0), told_->at_end = told_->end_due = false;
+    } else if constexpr (std::is_same_v<E, event::Ended>) {
+      if (ours(each.session) && told_->opened) {
+        told_->at_end = true;
+        told_->end_due = told_->seek != 0 || dragging_;
+        if (told_->facts.duration > 0 && std::isfinite(told_->facts.duration)) heard_ = told_->facts.duration;
+      }
     } else if constexpr (std::is_same_v<E, event::PreviewDone>) {
       if (ours(each.session) && told_->preview == each.seek) told_->preview = 0;
     } else if constexpr (std::is_same_v<E, event::Failed>) {
@@ -134,7 +146,10 @@ void Core::note(const Event& event, const View& before) {
         dragging_ = true;
       }
     } else if constexpr (std::is_same_v<E, event::DragEnd>) {
-      if (!each.to || std::isfinite(*each.to)) dragging_ = false;
+      if (!each.to || std::isfinite(*each.to)) {
+        dragging_ = false;
+        if (told_ && !each.to && told_->seek == 0) told_->end_due = false;
+      }
     } else if constexpr (std::is_same_v<E, event::Open> || std::is_same_v<E, event::Close>) {
       dragging_ = false;
       owed_.reset();

@@ -49,6 +49,7 @@ Film film(const std::string& name) {
   film.native = local && film.entries == 1 && roll(3) != 0;
   film.known = local && film.entries == 1 && roll(4) != 0;
   film.captions = roll(4) == 0;
+  film.silent_picture = roll(4) == 0 ? 7 : 0;
   if (!film.audio.empty() && roll(3) == 0) film.more_audio.push_back({7, false, rank("de"), "de"});
   if (roll(3) == 0) film.more_text.push_back({{Origin::File, 40, ""}, false, false, false, true, rank("de"), "de"});
   return film;
@@ -111,7 +112,7 @@ void World::begin(std::uint32_t entry, double at) {
   now->entry = entry;
   now->up = true;
   now->ended = false;
-  now->position = duration > 0 ? std::min(at, duration) : at;
+  now->position = now->shown = duration > 0 ? std::min(at, duration) : at;
   Facts& facts = now->facts;
   facts.duration = duration;
   facts.last = duration > 0 && random(2) == 0 ? duration - 0.1 : 0;
@@ -165,19 +166,19 @@ void World::take(const Effects& effects) {
         if constexpr (std::is_same_v<E, effect::Seek>) {
           if (chance(8)) return say(kEngine, event::SeekFailed{each.session, each.seek});
           const double duration = now->facts.duration;
-          now->position = duration > 0 ? std::min(each.to, duration) : each.to;
+          now->position = now->shown = duration > 0 ? std::min(each.to, duration) : each.to;
           now->ended = false;
           say(kEngine, event::SeekDone{each.session, each.seek, now->position});
         }
         if constexpr (std::is_same_v<E, effect::Step>) {
           const double duration = now->facts.duration;
-          now->position = std::clamp(now->position + 0.04 * each.direction, 0.0, duration > 0 ? duration : now->position + 1);
+          now->position = now->shown = std::clamp(now->position + 0.04 * each.direction, 0.0, duration > 0 ? duration : now->position + 1);
           now->ended = false;
           say(kEngine, event::SeekDone{each.session, each.seek, now->position});
         }
         if constexpr (std::is_same_v<E, effect::Preview>) {
           if (now->facts.live) {  // mpv draws by going there
-            now->position = now->facts.duration > 0 ? std::min(each.to, now->facts.duration) : each.to;
+            now->position = now->shown = now->facts.duration > 0 ? std::min(each.to, now->facts.duration) : each.to;
             now->ended = false;
             say(kEngine, event::At{each.session, now->position, 0});
           }
@@ -242,11 +243,15 @@ void World::play(double seconds) {
   now->position += seconds * now->settings.rate;
   const bool over = duration > 0 && now->position >= duration;
   if (over) now->position = duration;
-  say(kEngine, event::At{now->number, now->position, over ? 0 : 0.04});
+  // Positions come with pictures; after the last one only the end is told.
+  const double last = duration > 0 ? duration - film(now->source.name).silent_picture : now->position;
+  now->shown = std::max(now->shown, std::min(now->position, last));
+  say(kEngine, event::At{now->number, now->shown, over ? 0 : 0.04});
   if (!over) return;
   if (!native_only && now->entry < film(now->source.name).entries) return begin(now->entry + 1, 0);
-  if (now->facts.repeats && now->settings.repeat) { now->position = 0; return say(kEngine, event::At{now->number, 0, 0.04}); }
+  if (now->facts.repeats && now->settings.repeat) { now->position = now->shown = 0; return say(kEngine, event::At{now->number, 0, 0.04}); }
   now->ended = true;
+  now->shown = duration;
   say(kEngine, event::Ended{now->number});
 }
 

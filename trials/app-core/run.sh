@@ -2,7 +2,7 @@
 # trials/app-core/run.sh <core> [check's options]
 # <core> is a library, a folder with core.cpp and seam.cpp, or one with
 # package.blood (then `blood` has to be on the path). Builds the harness and the
-# core; then scenes, walks, and cost.
+# core; then scenes, walks, the recordings of the app in tapes/, and cost.
 # BUILD=<folder> says where, TODAY=<today.dylib> also measures today's code.
 set -euo pipefail
 here=${0:A:h}; repo=${here:h:h}; out=${BUILD:-${repo}-build/trial}; core=${1:?a core}; shift
@@ -18,4 +18,5 @@ elif [[ -d $core ]]; then
   core=$out/core.dylib
 fi
 timeout 1500 $out/check ${core:A} "$@" </dev/null
+timeout 60 $out/check ${core:A} tape=${^$(print -l $here/tapes/*.tape)} </dev/null
 timeout 300 $out/cost ${TODAY:+today=$TODAY} core=${core:A} </dev/null
