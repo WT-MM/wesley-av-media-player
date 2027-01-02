@@ -1160,6 +1160,7 @@ class PlayerControllerTestAccess final {
     controller.mpv_.applyObservedPause(paused);
   }
 
+  static void noteFormat(PlayerController &controller) { controller.mpv_.noteFormat(); }
   static void observePause(PlayerController &controller, bool paused) { controller.mpv_.applyObservedPause(paused); }
   static void observeEof(PlayerController &controller, bool eof) { controller.mpv_.applyObservedEof(eof); }
 

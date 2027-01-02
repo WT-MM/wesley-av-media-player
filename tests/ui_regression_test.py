@@ -804,6 +804,17 @@ elif case == 'gototime':
         check([round(r['pos'], 2) for r in rows[:3]] == [7.5, 12, 12] and abs(rows[3]['pos'] - 9.25) < 0.05,
               f'{name}: seeks land where typed')
         check(rows[4]['pos'] > 19, f'{name}: a time past the end clamps to it')
+    # MPEG streams have no index, and key frames here are 3 s apart. Each time
+    # is at some other distance from the next, and mpv takes over from one too.
+    stream = root / 'stream.ts'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '90', '-bf', '2',
+                    '-sc_threshold', '0', str(stream)], check=True, timeout=60)
+    times = [11.5, 2, 16.2, 15.7, 7.3]
+    _, reports, samples = run('gototime-stream', stream, 'pause:0@1800,gototime:0:10.1@200,await:0:settled@1,nativefail:0@1,await:0:nativeRoute=false@1,'
+                              'await:0:settled@1,report@300,' + ''.join(f'gototime:0:{t}@1,await:0:settled@1,report@300,' for t in times) + 'quit@1', ms=240000)
+    landed = [r['pos'] for r in windows(reports)]
+    check(any(s['backend'] == 'mpv' for s in samples) and all(abs(at - to) < 0.1 for at, to in zip(landed, [10.1, *times], strict=True)),
+          f'mpv lands where it was sent: {landed}')
     for theme in ('light', 'dark'):
         home = root / f'home-{theme}'
         (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)

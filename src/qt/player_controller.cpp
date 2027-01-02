@@ -8,6 +8,7 @@
 #include "caption_model_download.hpp"
 #include "media_url.hpp"
 #include "mpv_video_item.hpp"
+#include "media/media_container_routing.hpp"
 #include "media/native_playback_contract.hpp"
 #include "playback_policy.hpp"
 #include "test_seams.hpp"
@@ -464,6 +465,8 @@ bool PlayerController::beginRoutedFallbackOpen(
     routed.audio_handed_over = true;
     routed.program = audio_tracks_[at].program;
   }
+  if (const auto file = localPath(source))
+    routed.transport_stream = media::containerBackendForExtension(*file) == media::MediaSourceBackendKind::MpegTs;
   reattachSubtitlesToMpv();
   mpv_.beginRoutedOpen(source, routed);
 

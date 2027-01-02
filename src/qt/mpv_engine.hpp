@@ -251,6 +251,7 @@ public:
     // The host chooses the sound (selectHandedOverAudio): none until then.
     bool audio_handed_over = false;
     int program = 0;  // of a transport stream with several
+    bool transport_stream = false;
   };
 
   enum class RenderRecoveryMode {
@@ -635,6 +636,7 @@ public:
   void applyObservedVideoFacts();
   void applyObservedIdle(bool idle);
   void applyObservedEof(bool eof_reached);
+  void noteFormat();
   void applyObservedVideoTrack(std::int64_t video_track_id);
   void applyObservedAudioTrack(std::int64_t audio_track_id);
   void applyObservedSubtitleTrack(std::int64_t subtitle_track_id);

@@ -35,6 +35,11 @@ constexpr double kScrubConvergenceToleranceSeconds = 0.050;
 constexpr int kScrubSeekTimeoutMs = 750;
 // From `eof-reached` to the last sound it was 0.5 s at most, at any speed.
 constexpr std::chrono::seconds kLongestTail{3};
+// MPEG streams have no index: mpv enters one at the time it seeks to and can
+// show it from the next key frame on, 2.8 s late where they are 3 s apart. So
+// it enters that much earlier. Key frames further apart than this still are
+// late; more would make every seek slower (up to 0.3 s more at 1080p with this).
+constexpr char kSeekLead[] = "3.5";
 // Restore and startup-sync retries: three, at these delays.
 constexpr std::array<int, 3> kRetryDelaysMs{0, 16, 50};
 
@@ -1720,6 +1725,8 @@ QByteArray MpvEngine::fileOptions(const RoutedFallbackOpen &routed) {
     options += "aid=no";
   if (routed.program > 0)
     options += "edition=" + QByteArray::number(routed.program);
+  if (routed.transport_stream) // For `start`, which is sought before the format is known.
+    options += QByteArrayLiteral("hr-seek-demuxer-offset=") + kSeekLead;
   return options.join(',');
 }
 
@@ -2120,6 +2127,12 @@ void MpvEngine::handleEndFile(const mpv_event_end_file &end) {
   }
 }
 
+void MpvEngine::noteFormat() {
+  const auto format = stringProperty("file-format");
+  const char *lead = format == QLatin1String("mpegts") || format == QLatin1String("mpeg") ? kSeekLead : "0";
+  setPropertyAsync("hr-seek-demuxer-offset", MPV_FORMAT_STRING, &lead);
+}
+
 void MpvEngine::handlePlaybackReady(bool file_loaded) {
   if (!file_loaded) host_.updateLoading(false);
   if (OpenAttempt *const open = lineage.openAttempt()) {
@@ -2445,6 +2458,7 @@ void MpvEngine::drainMpvEvents() {
     }
 
     if (event->event_id == MPV_EVENT_FILE_LOADED) {
+      noteFormat();
       handlePlaybackReady(true);
       continue;
     }

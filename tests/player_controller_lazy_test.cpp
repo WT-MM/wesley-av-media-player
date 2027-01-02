@@ -115,7 +115,7 @@ struct TwoSoundsMpv {
   }
   static char *getPropertyString(mpv_handle *handle, const char *name) {
     static const std::map<std::string_view, const char *> list{
-        {"track-list/0/type", "video"}, {"track-list/1/type", "audio"}, {"track-list/2/type", "audio"},
+        {"file-format", "mpegts"}, {"track-list/0/type", "video"}, {"track-list/1/type", "audio"}, {"track-list/2/type", "audio"},
         {"track-list/1/id", "1"}, {"track-list/1/ff-index", "1"}, {"track-list/1/src-id", "4352"},
         {"track-list/2/id", "2"}, {"track-list/2/ff-index", "2"}, {"track-list/2/src-id", "4353"}};
     const auto entry = list.find(name);
@@ -823,7 +823,16 @@ int main(int argc, char **argv) {
     Mpv::listed = true;
     Access::playbackReady(controller, true);
     EXPECT(Mpv::chosen == std::vector<std::int64_t>{2});
-    Mpv::listed = false;
+    // Nothing else tells mpv where in a stream without an index a picture can
+    // be shown from: it enters it earlier, at once for the position it takes over.
+    const auto lead = [&](const char *value) {
+      Access::noteFormat(controller);
+      return waitUntil([&] { return Access::mpvString(controller, "hr-seek-demuxer-offset") == value; }, std::chrono::seconds(5));
+    };
+    EXPECT(lead("3.500000"));
+    Mpv::listed = false; // Another file, of no such format.
+    EXPECT(lead("0.000000"));
+    EXPECT(Access::handOver(controller, QUrl::fromLocalFile("/film.m2ts"), {"i:4353"}, 0) == "aid=no,hr-seek-demuxer-offset=3.5");
   }
 
   {
