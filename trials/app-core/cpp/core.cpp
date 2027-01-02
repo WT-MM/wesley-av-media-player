@@ -107,7 +107,7 @@ auto WindowCore::commands(File& file, News& news) {
         if (e.key.origin == Origin::Beside) file.tracks.drop(e.key);
         news.tell(message::TextUnreadable{e.key});
       },
-      [&](const event::JobHeard& e) { if (has(*job_)) file.tracks.kept.heard[job_->audio.value_or(0)] = e.language; },
+      [&](const event::JobHeard& e) { if (job_->isOf(file)) file.tracks.kept.heard[job_->audio.value_or(0)] = e.language; },
   };
 }
 
@@ -122,7 +122,11 @@ auto WindowCore::others(News& news) {
         session_.reset();
         news.tell(message::OpenFailed{source, e.reason});
       },
-      [&](const event::Opened& e) { file_->opened(*session_, e, rate_, numbers_, news); },
+      [&](const event::Opened& e) {
+        const std::uint64_t begun = file_->begun;
+        file_->opened(*session_, e, rate_, numbers_, news);
+        if (file_->begun != begun) letGo(*file_, true, news);
+      },
       [](const event::At&) {},  // see `update`
 
       [&](const event::Volume& e) { if (const auto to = within(e.to, 0, prefs_.maximum_volume)) { volume_ = *to; muted_ = false; } },
@@ -228,7 +232,7 @@ void WindowCore::open(const event::Open& e, News& news) {
   if (file_) kept = leave(!again, news);
   if (!again) {
     kept = {};
-    if (job_ && job_->source == e.source.name) kept.added = std::exchange(job_->away, {});
+
     if (e.source.local) {
       const auto* beside = memory ? std::get_if<textmemory::Beside>(&memory->text.value) : nullptr;
       news.say(effect::ReadTracks{e.source.name});
@@ -243,6 +247,7 @@ void WindowCore::open(const event::Open& e, News& news) {
   File file(e.source, Place(), numbers_);
   file.seek(resume >= 5 ? resume : Place(), numbers_);
   if (memory) file.remember(*memory, prefs_.remember_rotation);
+  if (!again && job_ && job_->isOf(file)) kept.added = std::exchange(job_->away, {});
   file.tracks.kept = std::move(kept);
   for (const std::string& path : given) give(file, path);
   file_.put(std::move(file));
@@ -253,13 +258,18 @@ void WindowCore::open(const event::Open& e, News& news) {
 Kept WindowCore::leave(bool for_good, News& news) {
   File file = file_.take();
   file.savePosition(news);
-  if (for_good && job_ && job_->source == file.source.name) {
-    // A translation ends, and captions keep what they made.
-    if (job_->kind == JobKind::Translation) news.say(effect::CancelJob{job_->number});
-    for (const Promise& each : job_->makes)
-      if (const auto made = file.tracks.kept.find(madeKey(each.track)); made != file.tracks.kept.added.end()) job_->away.push_back(*made);
-  }
+  if (for_good) letGo(file, false, news);
   return std::move(file.tracks.kept);
+}
+
+// The file is left, or its entry is over: a translation ends, and captions go on. They keep
+// what they made for a file that may come back.
+void WindowCore::letGo(const File& file, bool past, News& news) {
+  if (!job_ || !job_->isOf(file)) return;
+  if (job_->kind == JobKind::Translation) news.say(effect::CancelJob{job_->number});
+  job_->past = past;
+  for (const Promise& each : job_->makes)
+    if (const auto made = file.tracks.kept.find(madeKey(each.track)); made != file.tracks.kept.added.end()) job_->away.push_back(*made);
 }
 
 // A subtitle file that a person adds or opens with the file.
@@ -271,7 +281,7 @@ void WindowCore::give(File& file, const std::string& path) {
 // A person chooses subtitles: nothing that a job makes for the file is shown by itself any more.
 void WindowCore::chooseText(File& file, const std::optional<TrackKey>& key) {
   file.tracks.choose(key);
-  if (job_ && job_->source == file.source.name) for (Promise& each : job_->makes) each.offer = false;
+  if (job_ && job_->isOf(file)) for (Promise& each : job_->makes) each.offer = false;
 }
 
 // --- Jobs
@@ -332,7 +342,7 @@ void WindowCore::made(const event::MadeTrack& e) {
   const auto promise = std::find_if(job_->makes.begin(), job_->makes.end(), [&](const Promise& each) { return each.track == e.track; });
   if (promise == job_->makes.end()) return;
   Added made{madeKey(e.track), false, e.path, e.language, e.complete, promise->of};
-  if (!has(*job_)) return store(job_->away, std::move(made));
+  if (!file_ || !job_->isOf(*file_)) return store(job_->away, std::move(made));
   store(file_->tracks.kept.added, std::move(made));
   // Captions are shown, and a translation if subtitles are on.
   if (std::exchange(promise->offer, false) && (!promise->of || shown(*file_))) file_->tracks.choose(madeKey(e.track));
@@ -341,7 +351,7 @@ void WindowCore::made(const event::MadeTrack& e) {
 // The only way for a job to end. What it did not finish goes, and what was shown of it goes back.
 void WindowCore::jobEnded(const JobEnd& end, News& news) {
   const Job job = job_.take();
-  const bool here = has(job);
+  const bool here = file_ && job.isOf(*file_);
   if (here && !std::holds_alternative<jobend::Done>(end.value)) {
     Tracks& tracks = file_->tracks;
     for (auto each = job.makes.rbegin(); each != job.makes.rend(); ++each) {

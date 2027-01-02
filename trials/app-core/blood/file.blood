@@ -58,7 +58,7 @@ fn delay(seconds: f64, most: f64) -> Option<f64> { if within(seconds, 0.0 - most
 pub fn File.leave(move f: File, for_good: bool, mut job: Option<Job>, mut news: core.news.News) -> Kept {
     f.save_position(mut news)
     let File { source, kept, .. } = move f
-    if for_good { let_go(mut job, source.name, mut kept, mut news) }
+    if for_good { let_go(mut job, source.name, mut kept, false, mut news) }
     kept
 }
 

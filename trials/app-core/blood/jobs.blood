@@ -7,6 +7,8 @@ pub struct Promise { track: u64, of: Option<TrackKey>, offer: bool }
 pub linear struct Job {
     number: u64
     source: str
+    /// The entry of a playlist that it was ordered for is over: nothing of it is listed any more.
+    past: bool
     kind: JobKind
     /// The audio track that it listens to.
     audio: Option<u64>
@@ -15,6 +17,9 @@ pub linear struct Job {
     away: Vec<Added>
     questions: Vec<Question>
 }
+
+/// Whether its tracks belong to this file as it is now.
+fn Job.is_of(j: Job, source: str) -> bool { !j.past && j.source == source }
 
 /// What the panel is open for. The order is made when it is asked for.
 pub enum Asked {
@@ -38,7 +43,7 @@ pub fn File.caption_order(f: File, w: Window, job: Option<Job>) -> CaptionOrder 
 /// The only way to get a job.
 fn start(mut job: Option<Job>, number: u64, source: str, move kind: JobKind, audio: Option<u64>, move makes: Vec<Promise>) fails { Why } {
     match move job {
-        .None => { job = .Some(Job { number, source: source.clone(), kind, audio, makes, away: [], questions: [] }) }
+        .None => { job = .Some(Job { number, source: source.clone(), past: false, kind, audio, makes, away: [], questions: [] }) }
         .Some(running) => {
             job = .Some(running)
             fail .Busy
@@ -110,19 +115,21 @@ pub fn File.translate(mut f: File, prefs: Prefs, mut job: Option<Job>, move to: 
 pub fn withdraw_offers(mut job: Option<Job>, source: str) {
     match move job {
         .Some(j) => {
-            if j.source == source { for p in mut j.makes { p.offer = false } }
+            if j.is_of(source) { for p in mut j.makes { p.offer = false } }
             job = .Some(j)
         }
         .None => { job = .None }
     }
 }
 
-/// Another file opens, or none: a translation ends, and captions keep what they made.
-fn let_go(mut job: Option<Job>, source: str, mut kept: Kept, mut news: core.news.News) {
+/// The file is left, or its entry is over: a translation ends, and captions go on. They keep what
+/// they made for a file that may come back.
+pub fn let_go(mut job: Option<Job>, source: str, mut kept: Kept, past: bool, mut news: core.news.News) {
     match move job {
         .Some(j) => {
-            if j.source == source && j.kind is .Translation { news.cancel(j.number) }
-            if j.source == source {
+            if j.is_of(source) {
+                if j.kind is .Translation { news.cancel(j.number) }
+                j.past = past
                 for a in move std.mem.take(mut kept.added) { if a is .Made(made) && j.makes.find_index({ p => p.track == made.track }).is_some() { j.away.push(move a) } }
             }
             job = .Some(j)
@@ -135,7 +142,7 @@ pub fn come_back(mut job: Option<Job>, source: str) -> Kept {
     let kept = Kept.new()
     match move job {
         .Some(j) => {
-            if j.source == source { kept.added = std.mem.take(mut j.away) }
+            if j.is_of(source) { kept.added = std.mem.take(mut j.away) }
             job = .Some(j)
         }
         .None => { job = .None }
@@ -159,7 +166,7 @@ pub fn made(mut job: Option<Job>, mut file: Option<File>, track: u64, move path:
         let is_captions = of.is_none()
         let new = Made { track, of, path, language, complete }
         match move file {
-            .Some(f) if f.source.name == j.source => {
+            .Some(f) if j.is_of(f.source.name) => {
                 store(mut f.kept.added, move new)
                 if std.mem.replace(mut j.makes[i].offer, false) && (is_captions || f.text(prefs).is_some()) { f.choose(.Some(made_key(track))) }
                 file = .Some(f)
@@ -175,10 +182,10 @@ pub fn made(mut job: Option<Job>, mut file: Option<File>, track: u64, move path:
 
 /// The only way for a job to end. What it did not finish goes, and what was shown of it goes back.
 pub fn Job.end(move j: Job, mut file: Option<File>, move end: JobEnd, mut news: core.news.News) {
-    let Job { source, makes, .. } = move j
+    let Job { source, past, makes, .. } = move j
     let here = false
     match move file {
-        .Some(f) if f.source.name == source => {
+        .Some(f) if !past && f.source.name == source => {
             here = true
             if !(end is .Done(_)) {
                 makes.reverse()
