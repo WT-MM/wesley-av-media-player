@@ -62,11 +62,13 @@ with tempfile.TemporaryDirectory(dir=check.kit / 'check') as folder:
                 r = meter.run([sides[name], 'mkv-sub', film, 3], scratch=folder, timeout=150)
                 step = json.loads(r.lines[-1])
                 assert step['value'] == 1400, r.lines
-                rows.append(dict(side=name, source=source, turn=turn, ms=step['ms'], minstr=step['minstr'], load=round(load, 1), resident=round(share, 4),
+                first = next((json.loads(l)['ms'] for l in r.lines if '"first_captions"' in l), step['ms'])
+                rows.append(dict(side=name, source=source, turn=turn, first_ms=first, ms=step['ms'], minstr=step['minstr'], load=round(load, 1), resident=round(share, 4),
                                  disk_mb=round(r.final['disk_read'] / 1e6), at=time.strftime('%F %T')))
                 print(rows[-1], flush=True)
 out.write_text(json.dumps(dict(film='2.00 GB, 2 h, 1,400 captions', rows=rows), indent=1) + '\n')
 for source in ('memory', 'disk'):
     for name in sides:
+        first = statistics.median(r['first_ms'] for r in rows if (r['side'], r['source']) == (name, source))
         ms = sorted(r['ms'] for r in rows if (r['side'], r['source']) == (name, source))
-        print(f'{source:7} {name:4} lowest {ms[0]:6.0f} ms  median {statistics.median(ms):6.0f} ms  highest {ms[-1]:6.0f} ms')
+        print(f'{source:7} {name:4} first captions {first:6.0f} ms (median)  all: lowest {ms[0]:6.0f} ms  median {statistics.median(ms):6.0f} ms  highest {ms[-1]:6.0f} ms')

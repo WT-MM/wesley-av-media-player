@@ -11,9 +11,6 @@ clang -O2 -fobjc-arc -Wno-unguarded-availability-new $here/ref_player.m -o $out/
 frameworks=(); for m in Core Gui Qml Quick QuickControls2; do frameworks+=(-I$qt/lib/Qt$m.framework/Headers -framework Qt$m); done
 clang++ -std=c++20 -O2 $here/ref_qml.cpp -o $out/ref_qml -iframework $qt/lib -F$qt/lib -I$qt/include -I$qt/include/QtQmlIntegration $frameworks -Wl,-rpath,$qt/lib
 clang -O2 $here/ref_io.c -o $out/ref_io
-# WAM's core without the app; needs the static libraries of a finished build.
-b=${1:a}; src=$here/../../src
-mkdir -p $out/Core/Contents/MacOS; ln -sfn $b/WAM.app/Contents/Frameworks $out/Core/Contents/Frameworks  # where WAM looks for its FFmpeg
-[[ -f $b/libwam_macos_native_backend.a && -f $b/libwam_app_core.a ]] && clang++ -std=gnu++2a -O2 $here/wam_core.mm -o $out/Core/Contents/MacOS/wam_core -I$src -I$b/generated \
-  $b/libwam_app_core.a $b/libwam_macos_native_backend.a $b/libwam_avcodec_worker.a $b/libwam_macos_native_video_core.a $b/libwam_native_core.a \
-  /opt/homebrew/lib/libvpx.dylib $av -framework CoreGraphics -framework IOSurface -framework CoreAudio -framework IOKit -Wl,-rpath,$b/WAM.app/Contents/Frameworks
+# The generator of the TS clip needs the packet code of a finished build. (wam_core is built by check.py.)
+b=${1:a}; src=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' $b/CMakeCache.txt)/src
+[[ ! -f $b/libwam_native_core.a ]] || clang++ -std=gnu++2a -O2 $here/make_ts.cpp -o $out/make_ts -I$src -I$b/generated $b/libwam_native_core.a -framework CoreFoundation

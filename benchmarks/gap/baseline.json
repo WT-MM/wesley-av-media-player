@@ -94,6 +94,7 @@
   "floor": {
    "Minstr": 15.7731,
    "reads": 2163,
+   "first ms": 3.969,
    "ms": 1.769
   },
   "before": {
@@ -102,7 +103,7 @@
    "ms": 3979.554
   },
   "before times": "loaded, display asleep",
-  "floor times": "loaded, display asleep"
+  "floor times": "loaded, display on"
  },
  "matroska-walk": {
   "floor": {
@@ -264,5 +265,13 @@
   "floor": {
    "MB": 11.0
   }
+ },
+ "ts": {
+  "floor": {
+   "Minstr": 52.7576,
+   "reads": 122,
+   "ms": 14.024
+  },
+  "floor times": "loaded, display on"
  }
 }

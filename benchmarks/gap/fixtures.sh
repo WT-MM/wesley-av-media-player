@@ -50,4 +50,5 @@ fi
 ff -i h264-1080p24.mp4 -c copy -movflags frag_keyframe+empty_moov frag.mp4
 ff -i three-hours.mp4 -c copy -movflags frag_keyframe+empty_moov three-hours-frag.mp4
 ff -i h264-1080p24.mp4 -c copy clip.flv
+[[ -s broadcast.ts || ! -x ../make_ts ]] || ../make_ts broadcast.ts 30 8
 du -sh .; ls -las

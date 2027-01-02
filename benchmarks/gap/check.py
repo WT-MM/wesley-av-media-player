@@ -4,7 +4,7 @@
   check.py <WAM.app> [rows...]       e.g.  check.py ../my-build/WAM.app seek paused
   check.py --list
 
-Rows: a name, or a group (ui seeking export subtitles matroska mp4 flv pgs bundle).
+Rows: a name, or a group (ui seeking export subtitles matroska mp4 flv ts pgs bundle).
 Without rows: everything but bundle. The app must be a build with
 WAM_NATIVE_BENCHMARK_TELEMETRY=ON; rows that call WAM's core also need its static
 libraries beside the app, and say so when they are missing.
@@ -46,6 +46,7 @@ p.add_argument('rows', nargs='*')
 p.add_argument('--kit', type=lambda s: Path(s).resolve(), default=HERE.parents[2] / 'gap-build/gap',
                help='folder with the references and clips (build_refs.sh, fixtures.sh)')
 p.add_argument('--core', type=Path, help='a wam_core already built for this app')
+p.add_argument('--keep-core', type=Path, help='copy the wam_core built for this app into this folder, for --core or --against-core later')
 p.add_argument('--against', type=lambda s: Path(s).resolve(), help='an older app to run in turns with this one, instead of the stored "before"')
 p.add_argument('--against-core', type=Path, help='its wam_core')
 p.add_argument('--save', choices=['before', 'floor'], help='store the results instead of judging them; a stored lower value stays')
@@ -125,6 +126,15 @@ def build_core():
     if made.returncode:
         raise Skip('wam_core.mm does not build against this branch: ' + next((l for l in made.stderr.splitlines() if 'error' in l or l.startswith('  "')), '?').strip()[:140])
     return built
+
+
+def keep_core(folder):
+    """wam_core and the FFmpeg it looks for beside itself, so that it outlives the build."""
+    binary = core_binary()
+    (folder / 'Contents/MacOS').mkdir(parents=True, exist_ok=True)
+    shutil.copy2(binary, folder / 'Contents/MacOS/wam_core')
+    shutil.copytree(side.app / 'Contents/Frameworks', folder / 'Contents/Frameworks', symlinks=True, dirs_exist_ok=True)
+    print(folder / 'Contents/MacOS/wam_core')
 
 
 def steps(r):
@@ -289,20 +299,43 @@ row('export-4k', 'export', ['CPU s', 'peak MB'], '4K60 HEVC to HEVC, SSIM above 
 def subtitles(floor):
     if floor:
         found, cost = reference('mkv-cues', media / 'three-hours.mkv')
-        return {'Minstr': cost, 'reads': found['reads'], 'ms': found['ms']}, found['result'] == 5400
+        return {'Minstr': cost, 'reads': found['reads'], 'first ms': found['ms'], 'ms': found['ms']}, found['result'] == 5400
     got, _, reads, _ = core('mkv-sub', media / 'three-hours.mkv', 3)
-    cues = got.get('cues', {})
-    return {'Minstr': cues.get('minstr', 0), 'reads': reads, 'ms': cues.get('ms', 0)}, cues.get('value') == 5400
+    cues = got.get('cues', {})  # an old wam_core has all captions at the end or none
+    return {'Minstr': cues.get('minstr', 0), 'reads': reads, 'first ms': got.get('first_captions', cues).get('ms', 0), 'ms': cues.get('ms', 0)}, cues.get('value') == 5400
 
 
-@row('pgs', 'pgs', ['Minstr', 'peak MB'], 'all 1,500 Blu-ray pictures are there', derived=('peak MB',))
+@row('pgs', 'pgs', ['Minstr', 'peak MB'], 'all 1,500 Blu-ray pictures can be shown, and were once', derived=('peak MB',))
 def pgs(floor):
     if floor:  # memory: one caption as indices and BGRA, and an index entry for each
         found, cost = reference('mkv-sub', media / 'pgs-1500.mkv')
         return {'Minstr': cost, 'peak MB': 0.42, 'ms': found['ms']}, found['result'] == 3000
     got, peak, _, _ = core('mkv-pgs', media / 'pgs-1500.mkv', 2)
-    made = got.get('pictures', {})
-    return {'Minstr': made.get('minstr', 0), 'peak MB': peak, 'ms': made.get('ms', 0)}, made.get('value') == 1500
+    made, shown = got.get('pictures', {}), got.get('shown')
+    each = {'ms a picture': shown['ms'] / 1500} if shown and shown['ms'] > 1.5 else {}  # only where showing one decodes it
+    return {'Minstr': made.get('minstr', 0), 'peak MB': peak, 'first ms': got.get('first_captions', made).get('ms', 0), 'ms': made.get('ms', 0), **each}, (shown or made).get('value') == 1500
+
+
+TS = media / 'broadcast.ts'  # 30 s of 8 Mbit/s H.264 with AAC, as a broadcaster writes it (make_ts.cpp)
+
+
+@row('ts', 'ts', ['Minstr', 'reads'], 'all 750 pictures and 235 sound packets of a 30 s transport stream come out')
+def transport_stream(floor):
+    if floor:
+        found, cost = reference('ts', TS)
+        return {'Minstr': cost, 'reads': found['reads'], 'ms': found['ms']}, found['result'] == 750
+    got, _, reads, _ = core('demux', TS)
+    out = got.get('demuxed', {})
+    return {'Minstr': out.get('minstr', 0), 'reads': reads, 'ms': out.get('ms', 0)}, out.get('value') == 750 + 235 + 2 and got.get('demuxed_pictures', {}).get('value', 750) == 750
+
+
+@row('ts-seek', 'ts', ['Minstr'], '6 exact seeks in that stream, each to its first picture')
+def transport_stream_seek(floor):
+    if floor:
+        raise Skip('no floor: what a seek needs depends on where the key picture is')
+    _, _, _, r = core('open', TS, 3, 25, 12, 20, 7, 16)
+    found = [record for name, _, record in r.events if name == 'seek' and record['value'] > 0]
+    return {'Minstr': statistics.median(x['minstr'] for x in found) if found else 0, 'ms': statistics.median(x['ms'] for x in found) if found else 0}, len(found) == 6
 
 
 def container(clip, mode):
@@ -356,7 +389,7 @@ def bundle(floor):
 
 
 # ---- repeating, judging -----------------------------------------------------
-TIMES = ('ms', 'median ms', 's', 'then stands ms')
+TIMES = ('ms', 'first ms', 'median ms', 's', 'then stands ms')
 MORE_IS_BETTER = ('SSIM',)
 # How much a metric must change before it counts: load moves times most, CPU seconds some, counts hardly.
 QUIET = 16  # one-minute load, on 16 cores
@@ -414,6 +447,9 @@ def main():
     if a.list or not a.app:
         for name, entry in ROWS.items():
             print(f'{name:16} {entry["group"]:10} {entry["job"]}')
+        return 0
+    if a.keep_core:
+        keep_core(a.keep_core)
         return 0
     names = [n for n, e in ROWS.items() if (n in a.rows or e['group'] in a.rows) or (not a.rows and n != 'bundle')]
     unknown = [x for x in a.rows if x not in ROWS and all(e['group'] != x for e in ROWS.values())]

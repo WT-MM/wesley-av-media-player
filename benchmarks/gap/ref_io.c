@@ -7,6 +7,7 @@
 //   ref_io mkv-open <file>   EBML head to the first cluster
 //   ref_io frag <file>       every moof once and every sample it states; no media
 //   ref_io flv <file>        every tag header, bodies skipped
+//   ref_io ts <file>         both streams of a 188-byte TS put together, start codes made lengths
 //   ref_io state <file>      read a state.tsv and split it into lines and fields
 // Prints reads, bytes and milliseconds. Buffered (256 KiB) where it scans.
 #include <fcntl.h>
@@ -216,6 +217,42 @@ static uint64_t flv(void) {
   }
   return tags;
 }
+// What playing a transport stream takes at least: every packet of the two lanes copied once,
+// every picture searched for start codes and copied again with lengths (bench.cpp's floorPlay).
+static uint64_t ts(void) {
+  enum { Most = 8 << 20 };
+  uint8_t *lane[2] = {malloc(Most), malloc(Most)}, *block = malloc(Most);
+  size_t length[2] = {0, 0};
+  uint64_t pictures = 0, out = 0;
+  window = sizeof buffer / 188 * 188;
+  for (uint64_t o = 0;; o += 188) {
+    const uint8_t* p = o + 188 <= fileSize ? at(o, 188) : NULL;
+    const int pid = p ? (p[1] & 0x1F) << 8 | p[2] : 0;
+    if (p && pid != 0x100 && pid != 0x101) continue;
+    for (int l = 0; l < 2; ++l) {
+      if (!length[l] || (p && (pid != 0x100 + l || !(p[1] & 0x40)))) continue;
+      const uint8_t *unit = lane[l], *end = unit + length[l], *from = NULL;
+      if (l == 1) { memcpy(block, unit, length[l]); out += length[l]; }
+      else {
+        size_t n = 0;
+        for (const uint8_t* q = unit + 2; (q = memchr(q, 1, (size_t)(end - q))) != NULL; ++q) {
+          if (q[-1] || q[-2]) continue;
+          if (from) { memcpy(block + n + 4, from, (size_t)(q - 2 - from)); n += 4 + (size_t)(q - 2 - from); }
+          from = q + 1;
+        }
+        if (from) { memcpy(block + n + 4, from, (size_t)(end - from)); n += 4 + (size_t)(end - from); }
+        out += n; ++pictures;
+      }
+      length[l] = 0;
+    }
+    if (!p) break;
+    size_t skip = 4 + (p[3] & 0x20 ? 1 + p[4] : 0);
+    if (p[1] & 0x40) skip += 9 + p[skip + 8];
+    if (skip < 188 && length[pid & 1] + 188 <= Most) { memcpy(lane[pid & 1] + length[pid & 1], p + skip, 188 - skip); length[pid & 1] += 188 - skip; }
+  }
+  __asm__ volatile("" : : "r"(out), "r"(block));
+  return pictures;
+}
 static uint64_t state(void) {
   char* text = malloc(fileSize + 1);
   bytes = (uint64_t)read(fd, text, fileSize); ++reads;
@@ -234,7 +271,7 @@ int main(int argc, char** argv) {
     mapped = mmap(NULL, fileSize, PROT_READ, MAP_PRIVATE, fd, 0);
     madvise((void*)mapped, fileSize, MADV_RANDOM);
   }
-  const uint64_t result = !strcmp(argv[1], "mkv-cues") ? cues(3) : !strcmp(argv[1], "mp4") ? mp4() : !strcmp(argv[1], "frag") ? frag() : !strcmp(argv[1], "flv") ? flv() : !strcmp(argv[1], "state") ? state() : mkv(strcmp(argv[1], "mkv-open") != 0);
+  const uint64_t result = !strcmp(argv[1], "mkv-cues") ? cues(3) : !strcmp(argv[1], "mp4") ? mp4() : !strcmp(argv[1], "frag") ? frag() : !strcmp(argv[1], "flv") ? flv() : !strcmp(argv[1], "ts") ? ts() : !strcmp(argv[1], "state") ? state() : mkv(strcmp(argv[1], "mkv-open") != 0);
   printf("{\"result\":%llu,\"reads\":%llu,\"read_bytes\":%llu,\"ms\":%.3f}\n", result, reads, bytes,
          (double)(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t) / 1e6);
 }

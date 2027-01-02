@@ -7,9 +7,9 @@ footprint, wake-ups, energy) and by one probe inserted into WAM and the referenc
 `<build>` is a Release build with `WAM_NATIVE_BENCHMARK_TELEMETRY=ON`.
 
 ```sh
-benchmarks/gap/build_refs.sh <build>      # probe, references, wam_core
+benchmarks/gap/build_refs.sh <build>      # probe, references, generator of the TS clip
 benchmarks/gap/fixtures.sh <build>        # clips, about 230 MB and one 6 GB sparse file
-benchmarks/gap/core.py <build>            # containers, subtitles, history, folders: no window
+benchmarks/gap/core.py <build>            # containers, subtitles, history, folders: no window (the wam_core in <build>/gap/Core)
 benchmarks/gap/gap.py <build> all         # launch, open, steady play, seeks, scrubbing, subtitles
 benchmarks/gap/gap.py <build> report      # min and median of every row so far
 benchmarks/gap/memory.py <build>          # footprint by category
@@ -27,6 +27,7 @@ benchmarks/gap/check.py --list                                  # rows and group
 benchmarks/gap/check.py <build>/WAM.app                         # every row, about 8 minutes
 benchmarks/gap/check.py <build>/WAM.app paused seek seek-long   # only these
 benchmarks/gap/check.py <release>/WAM.app bundle
+benchmarks/gap/check.py <build>/WAM.app --keep-core <folder>    # its wam_core, to compare with after the build is gone
 ```
 
 For a fair comparison of times, or of changes under 1.2x, let the old app run in turns with the new one:

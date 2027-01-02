@@ -2,15 +2,13 @@
 // its cost can be counted on a busy machine and with no window.
 //   wam_core open <file> [seconds...]   open to first video sample, then exact seeks
 //   wam_core demux <file>               every sample to the end
-//   wam_core mkv-sub <file> <track>     one embedded text track
-//   wam_core mkv-pgs <file> <track>     one embedded bitmap track
-//   wam_core pgs-one <width> <height>   decode one picture when it is due: a caption and a full screen
+//   wam_core mkv-sub <file> <track>     one embedded text track, in the steps the app takes
+//   wam_core mkv-pgs <file> <track>     one embedded bitmap track the same way, then every picture once
 //   wam_core text <file>                a sidecar subtitle file
 //   wam_core siblings <file>            the folder listing behind the play queue
 //   wam_core state <file> <entries>     save and load a history
 //   wam_core export <file> <out> <format 0-4> [ffmpeg]   WAM's whole export, its checks included
 #include "media/matroska_subtitles.hpp"
-#include "media/subtitle_pgs.hpp"
 #include <algorithm>
 #include <vector>
 #include "platform/macos/routed_media_source.hpp"
@@ -18,6 +16,7 @@
 #include "play_queue.hpp"
 #include "state_store.hpp"
 #include <sys/resource.h>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -34,7 +33,7 @@ using namespace wam::media;
 
 static rusage_info_v6 last;
 static std::uint64_t lastNs;
-static void lap(const char* name, long long value = 0) {
+static void lap(const char* name, long long value = 0, bool goOn = false) {  // goOn: the step is not over
   rusage_info_v6 now{};
   const auto ns = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
   proc_pid_rusage(getpid(), RUSAGE_INFO_V6, reinterpret_cast<rusage_info_t*>(&now));
@@ -42,6 +41,7 @@ static void lap(const char* name, long long value = 0) {
     std::printf("{\"record\":\"event\",\"event\":\"%s\",\"monotonic_ns\":%llu,\"value\":%lld,\"ms\":%.3f,\"minstr\":%.3f,\"footprint_mb\":%.2f}\n",
                 name, ns, value, double(ns - lastNs) / 1e6, double(now.ri_instructions - last.ri_instructions) / 1e6, double(now.ri_phys_footprint) / 1048576);
   std::fflush(stdout);
+  if (goOn) return;
   proc_pid_rusage(getpid(), RUSAGE_INFO_V6, reinterpret_cast<rusage_info_t*>(&last));
   lastNs = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
 }
@@ -52,6 +52,41 @@ static long long firstPicture(MediaSource& source, MediaGeneration generation) {
     if (sample == nullptr) return -1;
     if (sample->kind != MediaSampleKind::EncodedAudio) return n;
   }
+}
+// Captions as SubtitleSources::readMatroska has them: steps of 50 ms and twice
+// as long each time, with what is there taken after every one.
+template <typename Take, typename Count>
+static auto readInSteps(matroska::SubtitleTrackReader& reader, Take take, Count count) {
+  decltype(take(reader)) load{};
+  bool more = true, any = false;
+  for (auto budget = std::chrono::milliseconds(50); more; budget *= 2) {
+    more = reader.readMore(budget);
+    auto next = take(reader);
+    if (!next.ok) return next;
+    if (!next.unchanged) load = std::move(next);
+    if (!any && count(load) > 0) lap("first_captions", count(load), true);
+    any = any || count(load) > 0;
+  }
+  return load;
+}
+// A bitmap track holds its pictures (January 2027), or the places of its Blocks.
+template <typename Load>
+static long long blocksOf(const Load& load) {
+  if constexpr (requires { load.track; }) return load.track ? (long long)load.track->size() : 0;
+  else return (long long)load.content.cues.size();
+}
+template <typename Load>
+static long long showEach(const Load& load) {
+  long long shown = 0;
+  if constexpr (requires { load.track; }) {
+    for (std::size_t i = 0; load.track && i < load.track->size(); ++i) {
+      const auto picture = load.track->picture(i);
+      shown += picture && !picture->parts.empty() && picture->parts[0].image.consistent();
+    }
+  } else {
+    for (const auto& cue : load.content.cues) shown += cue.image.consistent();
+  }
+  return shown;
 }
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
@@ -66,13 +101,18 @@ int main(int argc, char** argv) {
     lap(opened.status == MediaSourceOpenStatus::Ready ? "opened" : opened.error.c_str(), opened.preparedContext ? int(opened.preparedContext->backendKind()) : -1);
     if (opened.status != MediaSourceOpenStatus::Ready) return 1;
     if (mode == "demux") {
-      long long n = 0;
+      long long n = 0, pictures = 0;
+      bool ended = false;
       for (;; ++n) {
         auto read = source->readNext(1);
         if (std::holds_alternative<MediaEndOfStream>(read)) continue;
-        if (!std::holds_alternative<MediaSample>(read)) break;
+        const auto* sample = std::get_if<MediaSample>(&read);
+        ended = std::holds_alternative<MediaSourceExhausted>(read);
+        if (sample == nullptr) break;
+        pictures += sample->kind != MediaSampleKind::EncodedAudio;
       }
-      lap("demuxed", n);
+      lap(ended ? "demuxed" : "demux_failed", n);
+      lap("demuxed_pictures", pictures);
       return 0;
     }
     lap("first_sample", firstPicture(*source, 1));
@@ -89,48 +129,14 @@ int main(int argc, char** argv) {
       lap(seek.accepted ? "seek" : "seek_refused", firstPicture(*source, generation));
     }
   } else if (mode == "mkv-sub") {
-    const auto load = matroska::loadMatroskaSubtitleTrack(path, std::strtoull(argv[3], nullptr, 10), subtitles::TextCodec::SubRip);
+    matroska::SubtitleTrackReader reader(path, std::strtoull(argv[3], nullptr, 10), subtitles::TextCodec::SubRip);
+    const auto load = readInSteps(reader, [](auto& r) { return r.text(); }, [](const auto& l) { return (long long)l.cues.size(); });
     lap(load.ok ? "cues" : load.error.c_str(), (long long)load.cues.size());
   } else if (mode == "mkv-pgs") {
-    const auto load = matroska::loadMatroskaBitmapSubtitleTrack(path, std::strtoull(argv[3], nullptr, 10), subtitles::BitmapCodec::HdmvPgs);
-    lap(load.ok ? "pictures" : load.error.c_str(), (long long)load.content.cues.size());
-  } else if (mode == "pgs-one") {
-    const unsigned screenWidth = unsigned(std::atoi(argv[2])), screenHeight = unsigned(std::atoi(argv[3]));
-    const struct { const char* name; unsigned width, height; } shapes[] = {
-        {"caption", screenWidth * 42 / 100, screenHeight * 83 / 1000}, {"full_screen", screenWidth, screenHeight}};
-    for (const auto& shape : shapes) {
-      std::srand(1);
-      std::vector<std::uint8_t> rle;  // runs like text: gaps of 3 to 40, strokes of 2 to 9
-      for (unsigned y = 0; y < shape.height; ++y) {
-        for (unsigned x = 0; x < shape.width;) {
-          const unsigned gap = std::min(3u + unsigned(std::rand()) % 38u, shape.width - x);
-          rle.insert(rle.end(), {0, std::uint8_t(gap)});
-          x += gap;
-          const unsigned ink = std::min(2u + unsigned(std::rand()) % 8u, shape.width - x);
-          rle.insert(rle.end(), ink, std::uint8_t(1 + std::rand() % 3));
-          x += ink;
-        }
-        rle.insert(rle.end(), {0, 0});
-      }
-      std::vector<double> decode, expand;
-      subtitles::BitmapImage image;
-      for (int i = 0; i < 101; ++i) {
-        auto pixels = std::make_shared<std::vector<std::uint8_t>>();
-        std::string error;
-        const auto a = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-        if (!subtitles::pgs::decodeRunLength(rle, shape.width, shape.height, pixels.get(), &error)) { std::puts(error.c_str()); return 1; }
-        const auto b = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-        image.width = shape.width; image.height = shape.height; image.indices = pixels;
-        std::vector<std::uint32_t> bgra;
-        subtitles::expandToBgra(image, &bgra);
-        decode.push_back(double(b - a) / 1e6);
-        expand.push_back(double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - b) / 1e6);
-      }
-      std::sort(decode.begin(), decode.end());
-      std::sort(expand.begin(), expand.end());
-      std::printf("{\"event\":\"%s\",\"width\":%u,\"height\":%u,\"compressed_kb\":%.1f,\"indices_kb\":%.1f,\"decode_ms_best\":%.3f,\"decode_ms_median\":%.3f,\"to_bgra_ms_median\":%.3f}\n",
-                  shape.name, shape.width, shape.height, double(rle.size()) / 1024, double(shape.width) * shape.height / 1024, decode[0], decode[50], expand[50]);
-    }
+    matroska::SubtitleTrackReader reader(path, std::strtoull(argv[3], nullptr, 10), subtitles::TextCodec::Unknown);
+    const auto load = readInSteps(reader, [](auto& r) { return r.bitmaps(subtitles::BitmapCodec::HdmvPgs); }, [](const auto& l) { return blocksOf(l); });
+    lap(load.ok ? "pictures" : load.error.c_str(), blocksOf(load));
+    lap("shown", showEach(load));
   } else if (mode == "text") {
     std::ifstream in(path, std::ios::binary);
     const std::string bytes{std::istreambuf_iterator<char>(in), {}};
