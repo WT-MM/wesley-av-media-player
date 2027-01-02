@@ -498,6 +498,15 @@ void PlayerController::play() {
       if (std::holds_alternative<NativeCommitting>(native_gesture_)) {
         setNativeScrubPauseIntent(false);
         updatePause(false);
+      } else if (const auto *opening = std::get_if<MediaOpening>(&media_phase_);
+                 opening && opening->audio_switch && atEndForReplay(0.0)) {
+        // Opened again (another track or device) where it had ended: the
+        // session on its way would play the last picture and end.
+        const AudioSwitch wanted = *opening->audio_switch;
+        requested_paused_ = false;
+        updatePosition(replayPosition());
+        if (reopenNative(wanted.index, wanted.nativeId))
+          return;
       }
     }
     const auto disposition = native_->setPaused(false);
