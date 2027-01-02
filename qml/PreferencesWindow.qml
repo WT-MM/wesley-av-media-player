@@ -8,8 +8,17 @@ import QtQuick.Window
 // A small, QuickTime-Preferences-style panel. One column of sections, each a
 // header, its controls and a plain-language description, so another
 // preference is an append rather than a restructure.
-Window {
+ApplicationWindow {
     id: prefs
+
+    // For the checkboxes and number fields: Qt's controls inherit a font from
+    // an ApplicationWindow only.
+    font: controlText.font
+    AppText {
+        id: controlText
+        visible: false
+        shown: true
+    }
 
     // Every setting here is app-level: `appSettings` holds the one value and
     // every open window follows it live.
