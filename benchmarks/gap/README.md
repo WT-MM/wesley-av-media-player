@@ -41,6 +41,13 @@ each row, and exits 1 when a count got worse or the job was not done in full. Th
 every row: all captions found, every seek landed, the export as long and as good as the source. The
 references and clips come from `gap-build/gap` beside the worktrees (`--kit` for another place).
 
+**A row names the call path of the app it stands for.** Rows that run a window are the app. A row that calls
+WAM's core says in `CALLS` (check.py) which line of the app makes the same call; `--list` prints it, and a
+branch where that line is gone skips the row until someone has looked. Before adding a row, read the app's
+code to see what it calls. The subtitle row did not: it timed `loadMatroskaSubtitleTrack` for January 2027,
+when the app already read captions through `SubtitleTrackReader`, and a wrong number got into the release notes.
+Every run is kept with its load and the display's state: use `--json`, and quote nothing that has no row.
+
 Instructions, reads and allocations repeat within a few percent on a busy Mac; wall time does not:
 compare best-of values from a quiet one. Four traps: a telemetry build runs a display link of its own (native_late_display_trace.hpp), 120
 wake-ups a second that no shipping build has, so the probe refuses to start it; an app launched from its build

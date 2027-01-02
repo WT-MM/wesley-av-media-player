@@ -50,7 +50,7 @@ p.add_argument('--keep-core', type=Path, help='copy the wam_core built for this 
 p.add_argument('--against', type=lambda s: Path(s).resolve(), help='an older app to run in turns with this one, instead of the stored "before"')
 p.add_argument('--against-core', type=Path, help='its wam_core')
 p.add_argument('--save', choices=['before', 'floor'], help='store the results instead of judging them; a stored lower value stays')
-p.add_argument('--json', type=Path, help='also write the results here')
+p.add_argument('--json', type=Path, help='also write the results here: the lowest of each row, and every run with its load')
 p.add_argument('--list', action='store_true')
 a = p.parse_intermixed_args()
 kit, media = a.kit, a.kit / 'media'
@@ -68,6 +68,7 @@ class Side:
     """The app whose turn it is, and its wam_core once built."""
     def __init__(self, app, core):
         self.app, self.core, self.why, self._copy = app, core and core.resolve(), None, None
+        self.core_given = core is not None
 
     def copy(self):
         """Windows run from a copy. The same app costs 6 % more instructions to launch from its build folder
@@ -180,6 +181,13 @@ def rates(start, begin, seconds):
 
 
 # ---- the rows ---------------------------------------------------------------
+# A row names the call path of the app it stands for. Rows that run a window are the app. Rows that call
+# WAM's core without it say here where the app makes the same call; when a branch has moved on and that
+# line is gone, the row is skipped until somebody has looked at what the app calls now.
+ROUTED = ('src/platform/macos/native_media_session_system.mm', 'createRoutedMediaSource()')
+CAPTIONS = ('src/qt/subtitle_sources.cpp', 'SubtitleTrackReader>(')
+CALLS = {'export': ('src/qt/player_controller.cpp', 'export_job_.startExport('), 'subtitles': CAPTIONS, 'pgs': CAPTIONS,
+         'matroska': ROUTED, 'mp4': ROUTED, 'flv': ROUTED, 'ts': ROUTED}
 ROWS = {}
 
 
@@ -396,6 +404,19 @@ QUIET = 16  # one-minute load, on 16 cores
 LIMITS = dict.fromkeys(TIMES, 1.5) | {'CPU s': 1.35}
 
 
+def same_call(name):
+    """Stops a row whose call the app under test no longer makes. An app away from its build is not checked."""
+    where, call = CALLS.get(ROWS[name]['group'], (None, None))
+    cache = side.app.parent / 'CMakeCache.txt'
+    if where and not side.core_given and cache.exists():
+        source = Path(re.search(r'CMAKE_HOME_DIRECTORY:INTERNAL=(.*)', cache.read_text())[1]) / where
+        if not source.exists() or call not in source.read_text():
+            raise Skip(f'the app no longer calls {call} in {where}: find out what it calls now, then change wam_core.mm and CALLS')
+
+
+raw = []  # every run, for --json
+
+
 def settle(name, floor, sides):
     """For each side (lowest results, runs, done). Two sides take turns, so both meet the same load.
     A run that did not do the job is tried again: two in a row fail the row."""
@@ -414,7 +435,12 @@ def settle(name, floor, sides):
                 if out[i]['failed'] and finished(out[i]):
                     continue
                 side = sides[i]
+                if not floor:
+                    same_call(name)
+                load = os.getloadavg()[0]
                 got, ok = entry['run'](floor)
+                raw.append(dict(row=name, side='floor' if floor else ('after', 'before')[i], app=str(side.app), done=ok, load=round(max(load, os.getloadavg()[0]), 1),
+                                display='asleep' if display_asleep() else 'on', at=time.strftime('%F %T'), **got))
                 out[i]['runs' if ok else 'failed'].append(got)
         turn += 1
     answers = []
@@ -434,6 +460,10 @@ def wait_for_release():
         time.sleep(15)
 
 
+def display_asleep():
+    return bool(ctypes.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics').CGDisplayIsAsleep(1))
+
+
 def agree(values):
     low = sorted(values)[:2]
     return len(low) < 2 or low[1] - low[0] <= max(0.04 * low[0], 1.5 if low[0] < 40 else 0)
@@ -446,7 +476,8 @@ def number(x):
 def main():
     if a.list or not a.app:
         for name, entry in ROWS.items():
-            print(f'{name:16} {entry["group"]:10} {entry["job"]}')
+            where, call = CALLS.get(entry['group'], ('', 'the release app, read only' if name == 'bundle' else 'the app itself'))
+            print(f'{name:16} {entry["group"]:10} {entry["job"]}\n{"":27} stands for: {call}' + (f' in {where}' if where else ''))
         return 0
     if a.keep_core:
         keep_core(a.keep_core)
@@ -459,7 +490,7 @@ def main():
     if a.save != 'floor' and names != ['bundle'] and not all(b'WAM_TEST_GEOMETRY' in x.read_bytes() for x in apps):
         sys.exit('this app has no test seams, so its window could not be parked: build it with -DWAM_NATIVE_BENCHMARK_TELEMETRY=ON')
     stored = json.loads(BASELINE.read_text()) if BASELINE.exists() else {}
-    asleep = bool(ctypes.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics').CGDisplayIsAsleep(1))
+    asleep = display_asleep()
     print(f'load {os.getloadavg()[0]:.0f}, display {"asleep" if asleep else "on"}. Times: q from a quiet Mac (load under {QUIET}), L from a loaded one.\n')
     print(f'{"":16} {"":15} {"before":>10} {"after":>10} {"floor":>10}   {"change":14} over the floor')
     bad, results = [], {}
@@ -521,9 +552,9 @@ def main():
             verdict = 'PAID: refused before, opens now'
         else:
             verdict = ('PAID in ' + ', '.join(better) if better else 'no change') + (f'; slower in {", ".join(worse)}, look again on a quiet Mac' if worse else '')
+        if a.json:  # after every row, so that a run cut short keeps what it has
+            a.json.write_text(json.dumps(dict(lowest=results, runs=raw), indent=1) + '\n')
         print(f'{"":16} -> {verdict}   [{entry["job"]}; {runs} run{"s" * (runs > 1)}]\n', flush=True)
-    if a.json:
-        a.json.write_text(json.dumps(results, indent=1) + '\n')
     if any(ROWS[n]['derived'] for n in names):
         print('* derived, not measured')
     return 1 if bad else 0
