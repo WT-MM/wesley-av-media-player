@@ -50,6 +50,7 @@
 #include <vector>
 
 #include "support/expect.hpp"
+#include "support/sbr_on_seek.hpp"
 
 extern char** environ;
 
@@ -900,6 +901,7 @@ int main(int argc, char** argv) {
   testFirstCueClamp(fixtures);
   testAudioOnlyAdmission(fixtures);
   testCancellation(fixtures);
+  testSeekAsksForSbrUntilItIsKnown<MatroskaMediaSource>(fixtures.audioVideo);
 
   if (failures == 0) {
     std::cout << "matroska media source contracts passed\n";

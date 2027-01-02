@@ -90,6 +90,12 @@ pointer movement, or immediately when the pointer leaves the player window.
 - **2027-01-01 — A loop is kept with its file, and the picture says so when it
   comes back.** A loop nobody remembers setting would otherwise look like a
   fault. It holds only what plays into it: a file opened past its end plays on.
+- **2027-01-01 — A file opens upright, every time. Remembering how it was
+  turned is an option beside volume and speed, off by default.** The owner:
+  "rotation let's start fresh but have the option in our settings to persist
+  rotation". A turn is a way of looking at something once; a file that opens on
+  its side for a forgotten reason looks broken. Opening the same file again in
+  the same window counts as opening it; what WAM reopens by itself does not.
 
 ## Playback palette verification
 

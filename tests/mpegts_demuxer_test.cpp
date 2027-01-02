@@ -650,6 +650,30 @@ void testAccessUnitScanning() {
   expect(!scan.keyFrame, "a non-IDR slice is not a keyframe");
   expect(!scan.decodableFromCold, "a P slice is not a random access point");
 
+  // The I picture of an open GOP is no IDR, and says with a recovery point that
+  // one can begin there. Many broadcasts hold nothing else, and a film that is cut
+  // without encoding begins with one.
+  const auto openGop = [&](std::initializer_list<Oct> sei) {
+    Bytes unit;
+    append(unit, {0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x0D, 0xDA, 0x05, 0x07, 0xEC});
+    append(unit, {0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x0F, 0xC8, 0x00, 0x00, 0x01});
+    append(unit, sei);
+    append(unit, {0x00, 0x00, 0x01, 0x41, 0x88, 0x80, 0x10});
+    return scanAnnexBAccessUnit(unit, MediaCodec::H264);
+  };
+  expect(openGop({0x06, 0x06, 0x01, 0xC4, 0x80}).decodableFromCold,
+         "a recovery point with nothing to wait for is a random access point");
+  // Behind a message whose bytes need escaping: 00 00 03 01 is three of them.
+  expect(openGop({0x06, 0x01, 0x04, 0x00, 0x00, 0x03, 0x01, 0xAA, 0x06, 0x01, 0xC4, 0x80}).keyFrame,
+         "a recovery point is found behind another message");
+  expect(!openGop({0x06, 0x06, 0x01, 0x44, 0x80}).keyFrame,
+         "a picture that mends over the next ones is not a random access point");
+  expect(!openGop({0x06, 0x01, 0x04, 0x06, 0x01, 0xC4, 0x80}).keyFrame,
+         "what another message holds is not read as a recovery point");
+  expect(!openGop({0x06, 0x06}).keyFrame && !openGop({0x06, 0x06, 0x00, 0x80}).keyFrame &&
+             !openGop({0x06, 0xFF, 0xFF}).keyFrame && !openGop({0x06}).keyFrame,
+         "a cut message says nothing");
+
   // An IDR without parameter sets is a keyframe but NOT cold-decodable, and
   // that distinction is exactly what makes TS seeking correct.
   Bytes bareIdr;

@@ -1317,6 +1317,35 @@ void testPausedSeeksLeaveTheDeviceStopped() {
          "paused-seek session closes");
 }
 
+// An end is often followed by a start: a loop, Repeat One, Space.
+void testAnEndCanKeepTheDeviceForTheNextStart() {
+  auto platform = std::make_shared<FakePlatform>();
+  auto backendState = std::make_shared<BackendState>();
+  backendState->add({0, 0, false, false, true, false});
+  auto session = NativeAudioSession::create(
+      1, dependencies(platform, std::make_unique<FakeBackend>(backendState)));
+  expect(session->configure(audioTrack(), 1, timeline(1, 0), nullptr) ==
+                 NativeMediaConsumeResult::Accepted &&
+             session->start() == NativeAudioSessionProgress::Done,
+         "a session plays");
+  for (MediaGeneration round = 1; round != 4; ++round) {
+    expect(session->stop(true) == NativeAudioSessionProgress::Done &&
+               !session->visibleClock().running && platform->started,
+           "an end stops the clock and leaves the device running");
+    expect(session->flush(round, round + 1, timeline(round + 1, 0)) ==
+                   NativeMediaConsumerProgress::Done &&
+               session->start() == NativeAudioSessionProgress::Done,
+           "the next round starts");
+  }
+  expect(platform->starts == 1 && platform->stops == 0,
+         "rounds neither start nor stop the device");
+  expect(session->stop(true) == NativeAudioSessionProgress::Done &&
+             session->stop() == NativeAudioSessionProgress::Done &&
+             platform->stops == 1 && !platform->started,
+         "a stop after the last end stops it");
+  expect(session->close() == NativeMediaConsumerProgress::Done, "the session closes");
+}
+
 void testFirstAudioSampleBindsSourceDecodeStart() {
   const auto runMismatch = [](
       std::int64_t targetFrame, std::int64_t declaredDecodeFrame,
@@ -1952,6 +1981,7 @@ int main(int argc, char** argv) {
   testAccurateTrimClockPauseAndEof();
   testSeekStopCancelAndFailure();
   testPausedSeeksLeaveTheDeviceStopped();
+  testAnEndCanKeepTheDeviceForTheNextStart();
   testFirstAudioSampleBindsSourceDecodeStart();
   testBackpressurePreservesDispatcherDelivery();
   testCloseSupersedesStagedFlush();

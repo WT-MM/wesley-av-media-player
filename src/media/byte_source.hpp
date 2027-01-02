@@ -96,6 +96,10 @@ class StableFileReader final : public SeekableByteReader {
   StableFileReader(const StableFileReader&) = delete;
   StableFileReader& operator=(const StableFileReader&) = delete;
 
+  // From now on a file that has only grown is unchanged too: one that somebody
+  // is still writing. What is added stays out of reach.
+  void mayGrow() noexcept { mayGrow_ = true; }
+
   [[nodiscard]] std::uint64_t size() const noexcept override {
     return identity_.size;
   }
@@ -113,6 +117,7 @@ class StableFileReader final : public SeekableByteReader {
 
   int descriptor_{-1};
   FileIdentity identity_{};
+  bool mayGrow_{false};
 };
 
 // The arm64 macOS VM page. A smaller page elsewhere only means a header walk

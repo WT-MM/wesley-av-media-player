@@ -132,7 +132,8 @@ bool StableFileReader::readAt(std::uint64_t offset,
 }
 
 bool StableFileReader::unchanged() const noexcept {
-  return FileIdentity::of(descriptor_) == identity_;
+  const auto now = FileIdentity::of(descriptor_);
+  return now && (*now == identity_ || (mayGrow_ && now->grownFrom(identity_)));
 }
 
 bool StableFileReader::intact() const noexcept {

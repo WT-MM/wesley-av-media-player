@@ -611,11 +611,11 @@ def main():
         b"hugs_video 0\npreserve_pitch 1\nscroll_gestures 1\nmax_volume 1.5\n"
         b"position \"/a/b.mkv\" 12.5\nposition \"/c \\\"d\\\".mp4\" 3\n")
     put("state_store", "state-framed.tsv", b"wam-state 1\nvolume 80\nat_end 2\nremember_volume 1\n"
-        b"remember_speed 1\noutput_device \"uid:1\" \"Speakers\"\nrecent \"/a/b.mkv\"\n"
+        b"remember_speed 1\nremember_rotation 1\noutput_device \"uid:1\" \"Speakers\"\nrecent \"/a/b.mkv\"\n"
         b"subtitle_scale 120\nsubtitle_raise 5\nremember_queue 1\nqueue_current 1\nqueue \"/a/b.mkv\"\n"
         b"queue \"/c \\\"d\\\".mp4\"\nposition \"/a/b.mkv\" 12.5\n"
         b"memory \"/a/b.mkv\" 1 4352 2 1 0.25 80 1.5 \"\"\n"
-        b"loop \"/a/b.mkv\" 3.25 9.5\n"
+        b"loop \"/a/b.mkv\" 3.25 9.5\nrotation \"/a/b.mkv\" 90 1 0\n"
         b"memory \"/c.mkv\" -1 0 3 0 -1.5 -1 0 \"c.en.srt\"\nend-state\n")
 
     for harness, files in seeds.items():

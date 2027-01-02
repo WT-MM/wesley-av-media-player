@@ -184,6 +184,20 @@ class NativeSourceCore {
     }
   }
 
+  // Of a picture whose decodeOnly verdict for `target` is known. One that ends
+  // before the target is still shown if no later one begins by then.
+  void markNeverShown(media::MediaSample& sample, media::MediaTime target) {
+    const auto before = [](media::MediaTime a, media::MediaTime b) {
+      return media::compareMediaTime(a, b) == media::MediaTimeOrder::Less;
+    };
+    if (!before(target, sample.presentationTime) &&
+        (!coveringStart || before(*coveringStart, sample.presentationTime))) {
+      coveringStart = sample.presentationTime;
+    }
+    sample.neverShown = sample.decodeOnly && coveringStart &&
+                        before(sample.presentationTime, *coveringStart);
+  }
+
   // The accurate-seek decodeOnly and neverShown verdicts and the neutral
   // validation, applied to a sample whose timing fields are final.
   [[nodiscard]] bool sealSample(media::MediaSample& sample, bool video,
@@ -196,15 +210,7 @@ class NativeSourceCore {
         return false;
       }
       sample.decodeOnly = *decodeOnly;
-      const auto before = [](media::MediaTime a, media::MediaTime b) {
-        return media::compareMediaTime(a, b) == media::MediaTimeOrder::Less;
-      };
-      if (!before(*requestedTarget, sample.presentationTime) &&
-          (!coveringStart || before(*coveringStart, sample.presentationTime))) {
-        coveringStart = sample.presentationTime;
-      }
-      sample.neverShown = *decodeOnly && coveringStart &&
-                          before(sample.presentationTime, *coveringStart);
+      markNeverShown(sample, *requestedTarget);
     }
     return media::validateMediaSample(sample, *descriptor, limits, error);
   }
@@ -253,21 +259,17 @@ class NativeSourceCore {
   // positive duration is required because every downstream video consumer
   // compares the sample's exact interval against the timeline.
   //
-  // allowPreroll admits a negative presentation time. On a movie timeline the
-  // random-access point a head-trimmed edit list makes the reader walk back to
-  // legitimately precedes the origin: it decodes the picture AT the origin and
-  // is preroll, marked decodeOnly and retired against the presentation floor.
+  // Its presentation time may be negative. The random-access point that a
+  // head-trimmed edit list, or a film cut without encoding, makes the reader
+  // start from legitimately precedes the origin: it decodes the picture AT the
+  // origin and is preroll, marked decodeOnly and retired against the
+  // presentation floor.
   [[nodiscard]] static bool admitsFirstVideoSample(
-      const media::MediaSample& sample, bool allowPreroll,
-      std::string* error) {
+      const media::MediaSample& sample, std::string* error) {
     if (!sample.keyFrame || !sample.presentationTime.valid() ||
-        (!allowPreroll && sample.presentationTime.value < 0) ||
         !sample.duration.valid() || sample.duration.value <= 0) {
-      assignError(error, allowPreroll
-                             ? "first video sample is not a positive-duration "
-                               "sync access unit"
-                             : "first video sample is not a nonnegative "
-                               "positive-duration sync access unit");
+      assignError(error, "first video sample is not a positive-duration "
+                         "sync access unit");
       return false;
     }
     return true;
@@ -913,7 +915,7 @@ class NativeCustomSourceCore : public NativeSourceCore<Derived, Traits> {
     const media::MediaSample& sample = std::get<media::MediaSample>(head->value);
     head->orderTime = Traits::mergeOrderKey(sample);
     if (admission && video &&
-        !Base::admitsFirstVideoSample(sample, false, error)) {
+        !Base::admitsFirstVideoSample(sample, error)) {
       return false;
     }
     stageHead(video, std::move(*head));

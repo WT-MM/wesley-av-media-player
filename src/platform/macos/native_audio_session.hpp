@@ -249,7 +249,9 @@ class NativeAudioSession final : public media::NativeAudioConsumer {
   // because the AudioUnit is physically stopped and admission revoked from
   // the first attempt onward.
   [[nodiscard]] NativeAudioSessionProgress suspendOutputForPause() noexcept;
-  [[nodiscard]] NativeAudioSessionProgress stop() noexcept;
+  // `keepDevice`: the device goes on in silence, as it does through a seek,
+  // until a start() takes it over or another stop() stops it.
+  [[nodiscard]] NativeAudioSessionProgress stop(bool keepDevice = false) noexcept;
   [[nodiscard]] media::NativeMediaClockSnapshot visibleClock() const noexcept;
   // Diagnostic-only view of the render callback's cumulative counters. Every
   // field is a plain relaxed atomic owned by the callback, so this read is

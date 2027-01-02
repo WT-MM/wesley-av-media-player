@@ -671,6 +671,28 @@ bool nextAnnexBNal(std::span<const std::byte> unit, std::uint32_t from,
   return true;
 }
 
+bool marksRecoveryPoint(std::span<const std::byte> nal) noexcept {
+  RbspBitReader bits(std::span<const std::uint8_t>(
+      reinterpret_cast<const std::uint8_t*>(nal.data()), nal.size()));
+  const auto number = [&bits] {
+    std::size_t value = 0;
+    std::uint32_t part = 0;
+    do value += part = bits.readBits(8); while (part == 0xFF);
+    return value;
+  };
+  bits.skipBits(8);  // the NAL header
+  while (bits.ok()) {
+    const std::size_t type = number();
+    const std::size_t size = number();
+    if (type == 6) {
+      const bool now = bits.readUnsignedExpGolomb() == 0;
+      return size > 0 && now && bits.ok();
+    }
+    bits.skipBits(size * 8);
+  }
+  return false;
+}
+
 AccessUnitScan scanAnnexBAccessUnit(std::span<const std::byte> unit,
                                     MediaCodec codec) noexcept {
   AccessUnitScan scan{};
@@ -707,6 +729,8 @@ AccessUnitScan scanAnnexBAccessUnit(std::span<const std::byte> unit,
     } else {
       if (nal.type == 5) {
         sawIrap = true;  // IDR
+      } else if (nal.type == 6) {
+        sawIrap = sawIrap || marksRecoveryPoint(unit.subspan(nal.offset, nal.size));
       } else if (nal.type == 7) {
         sawSequenceParameterSet = true;
       } else if (nal.type == 8) {

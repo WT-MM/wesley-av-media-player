@@ -39,6 +39,9 @@ FocusScope {
         return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     }
     function richText() {
+        // AppText's rule, as near as HTML comes: a font with axes of its own would
+        // take the headings' weight with it.
+        const light = Qt.platform.os === "osx" ? "; font-weight:300; letter-spacing:0.1px" : "";
         let html = "<table cellspacing='0' cellpadding='2'>";
         let section = "";
         for (const row of panel.rows) {
@@ -47,8 +50,8 @@ FocusScope {
                 html += "<tr><td colspan='2' style='padding-top:8px'><b><span style='color:" + panel.secondary
                     + "; font-size:11px'>" + escapeHtml(section.toUpperCase()) + "</span></b></td></tr>";
             }
-            html += "<tr><td style='color:" + panel.secondary + "; padding-right:14px'>" + escapeHtml(row.label)
-                + "</td><td>" + escapeHtml(row.value) + "</td></tr>";
+            html += "<tr><td style='color:" + panel.secondary + "; padding-right:14px" + light + "'>"
+                + escapeHtml(row.label) + "</td><td style='" + light + "'>" + escapeHtml(row.value) + "</td></tr>";
         }
         return html + "</table>";
     }
@@ -119,7 +122,7 @@ FocusScope {
         onWheel: wheel => wheel.accepted = true
     }
 
-    Text {
+    AppText {
         id: title
         anchors.top: parent.top
         anchors.left: parent.left

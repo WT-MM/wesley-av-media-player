@@ -58,6 +58,9 @@ class AudioSessionAuthority final : public SessionClockAuthority {
   NativeAudioSessionProgress stop() noexcept override {
     return session_.stop();
   }
+  NativeAudioSessionProgress stopKeepingDevice() noexcept override {
+    return session_.stop(true);
+  }
   media::NativeMediaClockSnapshot visibleClock() const noexcept override {
     return session_.visibleClock();
   }

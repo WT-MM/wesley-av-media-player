@@ -1231,6 +1231,18 @@ void testSeekKeepsHardwareRunning() {
          "terminal stop still physically stops the retained unit");
 }
 
+void testCloseStopsAUnitThatWasLeftRunning() {
+  Fixture fixture;
+  expect(fixture.start() &&
+             fixture.output->quiesceForSeek() == NativeAudioOutputProgress::Done &&
+             fixture.fake.started,
+         "the hardware goes on in silence");
+  const auto begin = fixture.fake.callCount;
+  expect(fixture.output->close() == NativeAudioOutputProgress::Done &&
+             !fixture.fake.started && fixture.fake.calls[begin] == Call::Stop,
+         "close stops it before anything else");
+}
+
 // Stopping the output while paused is the largest single wake-rate lever in
 // the process: every render callback is a real-time thread wake and a paused
 // callback does nothing but memset zeroes. This is the output-level proof
@@ -2258,6 +2270,7 @@ int main() {
     testStoppedCallbackCannotCrossRestartEpoch();
     testStoppedCallbackCannotCrossRestartEpoch(true);
     testSeekKeepsHardwareRunning();
+    testCloseStopsAUnitThatWasLeftRunning();
     testPauseSuspendKeepsStreamPositionAcrossRestart();
     testWakeGatesResetAcrossGenerationActivation();
     testRefillEdgeTracksSlabRetirement();

@@ -557,35 +557,34 @@ NativeLayerHostView::NativeLayerHostView(std::unique_ptr<Impl> impl) noexcept
 
 NativeLayerHostView::~NativeLayerHostView() { detach(); }
 
-std::shared_ptr<NativeLayerHostView> NativeLayerHostView::create(
-    void* qtViewHandle, std::string* error) {
+bool placeBeneathQtView(void* qtViewHandle, void* hostViewHandle, std::string* error) {
   if (error != nullptr) {
     error->clear();
   }
   if (qtViewHandle == nullptr) {
     assignError(error, "layer host view requires a Qt view handle");
-    return {};
+    return false;
   }
   if (![NSThread isMainThread]) {
     assignError(error, "layer host view must be installed on the main thread");
-    return {};
+    return false;
   }
   @autoreleasepool {
     id candidate = (__bridge id)qtViewHandle;
     if (![candidate isKindOfClass:[NSView class]]) {
       assignError(error, "layer host view handle is not an NSView");
-      return {};
+      return false;
     }
     NSView* qtView = static_cast<NSView*>(candidate);
     NSWindow* window = qtView.window;
     if (window == nil) {
       assignError(error, "layer host view requires a realized NSWindow");
-      return {};
+      return false;
     }
     NSView* contentView = window.contentView;
     if (contentView == nil) {
       assignError(error, "layer host view requires a content view");
-      return {};
+      return false;
     }
     // The host view must become Qt's SIBLING, never its child: a subview always
     // composites above its superview's own content, so parenting the display
@@ -615,13 +614,10 @@ std::shared_ptr<NativeLayerHostView> NativeLayerHostView::create(
     if (siblingParent == nil) {
       assignError(error,
                   "layer host view found no view to install the layer beneath");
-      return {};
+      return false;
     }
 
-    auto result = createDetached(sibling.frame.size.width, sibling.frame.size.height, error);
-    if (!result) return {};
-    NSView* hostView = result->impl_->hostView;
-    AVSampleBufferDisplayLayer* layer = result->impl_->layer;
+    NSView* hostView = (__bridge NSView*)hostViewHandle;
     // sibling.frame is already in siblingParent's coordinates, so this covers
     // exactly the area Qt covers whichever level the insertion landed on.
     hostView.frame = sibling.frame;
@@ -633,7 +629,8 @@ std::shared_ptr<NativeLayerHostView> NativeLayerHostView::create(
     // decline a requested position (NSThemeFrame manages its own children), so
     // it is asserted rather than assumed. Failing here sends the file to
     // the compatibility engine -- strictly better than shipping a window whose
-    // chrome is invisible.
+    // chrome is invisible. mpv's surface (src/qt/macos/mpv_surface.mm) is placed
+    // here too, and an open there fails with a message.
     const NSUInteger hostIndex = [siblingParent.subviews indexOfObject:hostView];
     const NSUInteger qtIndex = [siblingParent.subviews indexOfObject:sibling];
     if (hostIndex == NSNotFound || qtIndex == NSNotFound ||
@@ -641,8 +638,19 @@ std::shared_ptr<NativeLayerHostView> NativeLayerHostView::create(
       [hostView removeFromSuperview];
       assignError(error,
                   "layer host view could not be ordered beneath Qt's view");
-      return {};
+      return false;
     }
+    return true;
+  }
+}
+
+std::shared_ptr<NativeLayerHostView> NativeLayerHostView::create(
+    void* qtViewHandle, std::string* error) {
+  @autoreleasepool {
+    auto result = createDetached(0, 0, error);
+    if (!result || !placeBeneathQtView(qtViewHandle, result->view(), error)) return {};
+    NSWindow* window = result->impl_->hostView.window;
+    AVSampleBufferDisplayLayer* layer = result->impl_->layer;
 
     // A new file rebuilds this layer from scratch, so the window's Vivid boost
     // has to be re-applied here or the mode would silently switch itself off

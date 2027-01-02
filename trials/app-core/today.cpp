@@ -266,6 +266,7 @@ class Today {
     if (memory.loop_start >= 0) out.loop = Span{memory.loop_start, memory.loop_end};
     if (memory.volume >= 0) out.volume = memory.volume / 100.0;
     if (memory.speed > 0) out.rate = memory.speed;
+    out.turned = Turned{static_cast<std::uint32_t>(memory.rotation / 90 % 4), memory.flip_horizontal, memory.flip_vertical};
     return out;
   }
   wam::FileMemory toToday(const Memory& memory) const {
@@ -281,6 +282,7 @@ class Today {
     if (memory.loop) out.loop_start = memory.loop->a, out.loop_end = memory.loop->b;
     if (memory.volume) out.volume = static_cast<int>(std::lround(*memory.volume * 100));
     if (memory.rate) out.speed = *memory.rate;
+    if (memory.turned) out.rotation = static_cast<int>(memory.turned->turns) * 90, out.flip_horizontal = memory.turned->flip_h, out.flip_vertical = memory.turned->flip_v;
     return out;
   }
   // A rank that the person reads is the system's own language here.
@@ -490,6 +492,7 @@ class Today {
     settings_.setMaximumVolume(e.prefs.maximum_volume);
     settings_.setRememberVolume(e.prefs.remember_volume);
     settings_.setRememberSpeed(e.prefs.remember_rate);
+    settings_.setRememberRotation(e.prefs.remember_rotation);
     player_.prefer_accessible_captions_ = e.prefs.captions_for_deaf;
   }
   void on(const event::AtEndChosen& e) { settings_.setAtEnd(static_cast<int>(e.at_end)); }
