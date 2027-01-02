@@ -75,9 +75,11 @@ enum class OutputSuspension : std::uint8_t {
 struct TimelinePlan {
   media::NativeMediaGenerationTimeline timeline{};
 
-  // Codec fact fixed at configure() and carried into every later flush, which
-  // does not see the track descriptor again (as are converter's ceiling facts).
+  // Facts of the track, fixed at configure() and carried into every later
+  // flush, which does not see the track descriptor again. Its sound is trimmed
+  // at soundCeiling, when that is valid.
   bool audioMayPrecedeStreamOrigin{false};
+  media::MediaTime soundCeiling{};
   NativeAudioGenerationTimeline converter{};
   media::MediaTime decodeStart{};       // first source-proved audio AU D
   media::MediaTime mediaOrigin{};       // first retained source PCM frame A
@@ -334,7 +336,7 @@ std::atomic<std::uint64_t> gQuarantineRecoveries{0};
     media::MediaGeneration generation,
     const media::NativeMediaGenerationTimeline& timeline,
     std::uint32_t sampleRate, bool audioMayPrecedeStreamOrigin,
-    bool trimAfterCeiling, media::MediaTime presentationCeiling) noexcept {
+    media::MediaTime soundCeiling) noexcept {
   auto plan = timelinePlanForRate(generation, timeline, sampleRate,
                                   audioMayPrecedeStreamOrigin);
   if (!plan) {
@@ -342,19 +344,25 @@ std::atomic<std::uint64_t> gQuarantineRecoveries{0};
   }
   plan->timeline = timeline;
   plan->audioMayPrecedeStreamOrigin = audioMayPrecedeStreamOrigin;
-  if (trimAfterCeiling) {
+  plan->soundCeiling = soundCeiling;
+  if (soundCeiling.valid()) {
     // The source states the track's duration as the exact decoded sample
     // count (for Opus, after both trims), so it is the frame the generation
     // must stop publishing at. A track that cannot state it exactly is not admitted
     // natively at all rather than played a few milliseconds long.
     std::int64_t ceilingFrame = 0;
-    if (!presentationCeiling.valid() ||
-        !exactFrame(presentationCeiling, sampleRate, &ceilingFrame) ||
-        ceilingFrame <= plan->floorFrame) {
+    if (!exactFrame(soundCeiling, sampleRate, &ceilingFrame)) {
       return std::nullopt;
     }
-    plan->converter.presentationCeiling = presentationCeiling;
-    plan->converter.trimAfterCeiling = true;
+    // A generation that begins after the track has no sound, and so none to trim.
+    const bool afterSound = ceilingFrame <= plan->floorFrame;
+    if (afterSound && !timeline.audioWindow.presentationEnd.valid()) {
+      return std::nullopt;
+    }
+    if (!afterSound) {
+      plan->converter.presentationCeiling = soundCeiling;
+      plan->converter.trimAfterCeiling = true;
+    }
   }
   // Container-declared TRAILING silence. presentationEnd is the movie time the
   // generation's presentation must reach when the selected audio stops short
@@ -400,7 +408,9 @@ std::atomic<std::uint64_t> gQuarantineRecoveries{0};
   return timelinePlanFor(
       generation, timeline, admitted->sampleRate,
       media::audioCodecPrecedesStreamOrigin(track.codec),
-      durationIsExactFrameCount(track, admitted->sampleRate), track.duration);
+      durationIsExactFrameCount(track, admitted->sampleRate)
+          ? track.duration
+          : media::MediaTime{});
 }
 
 
@@ -598,8 +608,7 @@ bool NativeAudioSessionTestAccess::stageFlushAfterStop(
   const std::optional<TimelinePlan> plan = timelinePlanFor(
       nextGeneration, timeline, control.active.sampleRate,
       control.active.audioMayPrecedeStreamOrigin,
-      control.active.converter.trimAfterCeiling,
-      control.active.converter.presentationCeiling);
+      control.active.soundCeiling);
   if (!plan) {
     return false;
   }
@@ -2104,8 +2113,7 @@ media::NativeMediaConsumerProgress NativeAudioSession::flush(
     const std::optional<TimelinePlan> plan = timelinePlanFor(
         nextGeneration, timeline, control.active.sampleRate,
         control.active.audioMayPrecedeStreamOrigin,
-        control.active.converter.trimAfterCeiling,
-        control.active.converter.presentationCeiling);
+        control.active.soundCeiling);
     if (!plan) {
       control.latch(NativeAudioSessionFailure::ClockTransition);
       return media::NativeMediaConsumerProgress::Failed;

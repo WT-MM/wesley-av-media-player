@@ -1346,6 +1346,58 @@ void testAnEndCanKeepTheDeviceForTheNextStart() {
   expect(session->close() == NativeMediaConsumerProgress::Done, "the session closes");
 }
 
+// A seek to where the sound has ended and the picture goes on: silence runs
+// the clock to the end. The sound's own end is a fact of the track, so a seek
+// back is trimmed there as before.
+void testASeekPastTheSoundAndBack() {
+  constexpr std::int64_t kSoundEnd = 1500, kTarget = 4096, kEnd = 4608;
+  const auto frames = [](std::int64_t count) { return MediaTime{count, static_cast<std::int32_t>(kRate)}; };
+  const auto within = [&](NativeMediaGenerationTimeline result) {
+    result.audioWindow.audioEnd = frames(kSoundEnd);
+    result.audioWindow.presentationEnd = frames(kEnd);
+    return result;
+  };
+  auto platform = std::make_shared<FakePlatform>();
+  auto backendState = std::make_shared<BackendState>();
+  backendState->add({0, 0, false, false, true, false});
+  MediaTrackDescriptor track = audioTrack();
+  track.duration = frames(kSoundEnd);
+  auto session = NativeAudioSession::create(
+      1, dependencies(platform, std::make_unique<FakeBackend>(backendState)));
+  expect(session->configure(track, 1, within(timeline(1, 0)), nullptr) ==
+                 NativeMediaConsumeResult::Accepted &&
+             session->start() == NativeAudioSessionProgress::Done,
+         "a sound shorter than its picture is configured");
+  expect(session->flush(1, 2, within(timeline(2, kTarget, kTarget))) ==
+                 NativeMediaConsumerProgress::Done &&
+             session->start() == NativeAudioSessionProgress::Done,
+         "a seek past its end is taken");
+  static_cast<void>(session->endOfStream({2, kTrack}, nullptr));
+  expect(session->setPaused(false) == NativeAudioSessionProgress::Done &&
+             platform->render(256, 10'000, 0.0) == noErr && session->visibleClock().running,
+         "the clock runs there without any sound");
+  expect(platform->render(256, 10'256, 256.0) == noErr &&
+             platform->render(64, 10'512, 512.0) == noErr && session->facts().terminalObserved,
+         "to the end of the picture, and there it ends");
+
+  backendState->scripts = {};
+  backendState->scriptCount = 0;
+  backendState->add({2, 2048, true, true, false, false});
+  backendState->add({0, 0, false, false, true, false});
+  auto releases = std::make_shared<std::atomic<int>>(0);
+  expect(session->stop() == NativeAudioSessionProgress::Done &&
+             session->flush(2, 3, within(timeline(3, 0))) == NativeMediaConsumerProgress::Done,
+         "a seek back to the sound is taken");
+  static_cast<void>(NativeAudioSessionTestAccess::occupyConverter(
+      *session, makeSample(track, 3, 2, 0, releases)));
+  static_cast<void>(session->capacity(3));
+  static_cast<void>(session->endOfStream({3, kTrack}, nullptr));
+  expect(session->facts().converter.publishedPcmFrames == kSoundEnd,
+         "and its sound still ends where the track's does: " +
+             std::to_string(session->facts().converter.publishedPcmFrames) + " frames");
+  expect(session->close() == NativeMediaConsumerProgress::Done, "the session closes");
+}
+
 void testFirstAudioSampleBindsSourceDecodeStart() {
   const auto runMismatch = [](
       std::int64_t targetFrame, std::int64_t declaredDecodeFrame,
@@ -1982,6 +2034,7 @@ int main(int argc, char** argv) {
   testSeekStopCancelAndFailure();
   testPausedSeeksLeaveTheDeviceStopped();
   testAnEndCanKeepTheDeviceForTheNextStart();
+  testASeekPastTheSoundAndBack();
   testFirstAudioSampleBindsSourceDecodeStart();
   testBackpressurePreservesDispatcherDelivery();
   testCloseSupersedesStagedFlush();
