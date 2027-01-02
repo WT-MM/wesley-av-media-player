@@ -110,6 +110,8 @@ void Core::note(const Event& event, const View& before) {
     if constexpr (std::is_same_v<E, event::Opened>) {
       if (!ours(each.session)) return;
       if (told_->entry < each.entry && told_->entry != 0) dragging_ = false;
+      // A place beyond the end, asked for before the end was known, is the end.
+      if (owed_ && each.facts.duration > 0) owed_ = std::min(*owed_, each.facts.duration);
       if (told_->opened ? told_->entry < each.entry && told_->entry != 0 : owed_ && std::abs(*owed_ - told_->at) < 1e-9) owed_.reset();
       heard_ = std::isfinite(each.at) ? std::max(each.at, 0.0) : 0;
       told_->pictured.reset();
