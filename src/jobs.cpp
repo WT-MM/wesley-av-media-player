@@ -191,11 +191,12 @@ ChildOutcome superviseChildGroup(pid_t child,
     int observation_error = 0;
     auto observation = observePosixChild(child, &observation_error);
     // ESRCH for our own child means that it is exiting, which waitid does not
-    // show at once. Killing it then would lose a successful end.
-    const auto deadline = std::chrono::steady_clock::now() + kKilledReapBound;
-    while (setup_error == ESRCH && observation == ChildObservation::Running &&
-           std::chrono::steady_clock::now() < deadline) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    // show at once, on a busy Mac not for a while. A kill would not end it any
+    // sooner and would lose its exit code, so only a cancel stops the wait.
+    while (setup_error == ESRCH && observation == ChildObservation::Running) {
+      if (cancellation.requested())
+        return ChildUnisolated{setup_error, reapKilled()};
+      std::this_thread::sleep_for(kSupervisePollInterval);
       observation = observePosixChild(child, &observation_error);
     }
     if (observation == ChildObservation::Exited) {
@@ -488,9 +489,9 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
     }
     int operator()(const ChildTerminated&) const { return 130; }
     int operator()(const ChildUnisolated& unisolated) const {
-      if (!unisolated.status) return unisolated.error;
-      return cancellation.requested() ? 130
-                                      : normalizedExitCode(*unisolated.status);
+      if (cancellation.requested()) return 130;
+      return unisolated.status ? normalizedExitCode(*unisolated.status)
+                               : unisolated.error;
     }
     int operator()(const ChildLost& lost) const { return lost.error; }
   };
