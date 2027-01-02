@@ -22,6 +22,19 @@ pub enum Asked {
     Captions { order: CaptionOrder }
 }
 
+pub fn File.export_order(f: File, w: Window, job: Option<Job>) -> ExportOrder fails { Why } {
+    if job.is_some() { fail .Busy }
+    f.may_export(w.format)?
+    ExportOrder {
+        source: f.source.clone(), start: f.edit.from, to: f.edit.to ?? f.end(), speed: f.edit.speed, keep_pitch: f.edit.keep_pitch, crop: f.edit.crop.clone(),
+        picture: f.shown_picture(), format: w.format.clone(), audio: f.tracks.plays,
+    }
+}
+pub fn File.caption_order(f: File, w: Window, job: Option<Job>) -> CaptionOrder fails { Why } {
+    if job.is_some() { fail .Busy }
+    CaptionOrder { source: f.source.clone(), duration: f.end(), audio: f.tracks.plays, language: f.caption_language(), translate_to: w.prefs.translate_to.clone() }
+}
+
 /// The only way to get a job.
 fn start(mut job: Option<Job>, number: u64, source: str, move kind: JobKind, audio: Option<u64>, move makes: Vec<Promise>) fails { Why } {
     match move job {
@@ -117,15 +130,17 @@ fn let_go(mut job: Option<Job>, source: str, mut kept: Kept, mut news: core.news
         .None => { job = .None }
     }
 }
-/// The file of the job opens again.
-pub fn come_back(mut job: Option<Job>, source: str, mut kept: Kept) {
+/// What a job has made for a file that opens again.
+pub fn come_back(mut job: Option<Job>, source: str) -> Kept {
+    let kept = Kept.new()
     match move job {
         .Some(j) => {
-            if j.source == source { kept.added.append_move(std.mem.replace(mut j.away, [])) }
+            if j.source == source { kept.added = std.mem.take(mut j.away) }
             job = .Some(j)
         }
         .None => { job = .None }
     }
+    kept
 }
 
 fn store(mut list: Vec<Added>, move made: Made) {
@@ -178,7 +193,7 @@ pub fn Job.end(move j: Job, mut file: Option<File>, move end: JobEnd, mut news: 
 fn File.take_away(mut f: File, p: Promise) {
     if f.made(p.track) is .Some(made) && made.complete { return }
     let key = made_key(p.track)
-    let was_chosen = f.tracks.pick() is .Some(pick) && pick == .Made(p.track)
+    let was_chosen = f.tracks.pick() is .Some(pick) && pick.key is .Some(k) && k == key
     f.drop(key)
-    if was_chosen { f.choose(p.of) }
+    if was_chosen { f.choose(p.of.clone()) }
 }

@@ -32,8 +32,8 @@ fn Session.cannot(s: Session, f: File, wanted: Settings) -> bool {
     wanted.device != s.told.device || wanted.audio.is_some() && wanted.audio != s.told.audio && wanted.audio != f.tracks.plays
 }
 
-/// Brings the engine to what is wished. Nothing else talks to it, and every
-/// event ends here, so whatever changed is sent, once and in this order.
+/// Brings the engine to what is wished. Nothing else talks to it, and every event ends
+/// here, so what changed is sent, whatever changed it, once and in this order.
 pub fn settle(mut w: Window, mut file: Option<File>, mut out: Vec<Effect>) {
     let session = w.session.take()
     match move file {

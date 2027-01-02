@@ -140,15 +140,15 @@ fn Queue.surround(mut q: Queue, path: str, names: Vec<str>) -> bool {
 
 pub fn Queue.shift(mut q: Queue, from: u64, to: u64) {
     if from >= q.entries.len() || to >= q.entries.len() || from == to { return }
-    let moved = q.entries.remove(from) catch { _ => { return } }
-    q.entries.insert(to, move moved) catch { _ => {} }
+    let moved = q.entries.remove(from) catch { NotFound {} => { return } }
+    q.entries.insert(to, move moved) catch { NotFound {} => { return } }
     if q.current == from { q.current = to } else if from < q.current && to >= q.current { q.current -= 1 } else if from > q.current && to <= q.current { q.current += 1 }
     q.hand = .ByHand
 }
 
 pub fn Queue.remove(mut q: Queue, i: u64, mut news: core.news.News) {
     if i >= q.entries.len() || q.entries.len() == 1 { return }
-    let _ = q.entries.remove(i) catch { _ => { return } }
+    let _ = q.entries.remove(i) catch { NotFound {} => { return } }
     q.hand = .ByHand
     if i == q.current { q.go_to(.Some(std.num.min(i, q.entries.len() - 1)), mut news) } else if i < q.current { q.current -= 1 }
 }

@@ -14,26 +14,18 @@ pub enum Added {
     Made { made: Made }
 }
 
-/// A language, by the audio track it is about.
-pub struct Spoken { track: Option<u64>, code: str }
-fn find(list: Vec<Spoken>, track: Option<u64>) -> Option<str> { if list.find_index({ s => s.track == track }) is .Some(i) { .Some(list[i].code.clone()) } else { .None } }
-fn put(mut list: Vec<Spoken>, track: Option<u64>, move code: str) {
-    list.retain { s => s.track != track }
-    list.push(Spoken { track, code })
-}
-
 /// What was read, added or made for a file. The same file opened again gets it.
-pub struct Kept { read: Lists, added: Vec<Added>, heard: Vec<Spoken> }
-pub fn Kept.new() -> Kept { Kept { read: Lists.new(), added: [], heard: [] } }
-
-/// Subtitles that were chosen, or none. A place counts only where there is no id.
-@derive(Eq) pub enum Pick {
-    Off
-    File { track: TrackPlace }
-    Beside { path: str }
-    Captions
-    Made { track: u64 }
+pub struct Kept {
+    read: Lists
+    added: Vec<Added>
+    /// The language that was heard in an audio track.
+    heard: Map<u64, str>
 }
+pub fn Kept.new() -> Kept { Kept { read: Lists.new(), added: [], heard: Map.new() } }
+
+/// Subtitles that were chosen; no key: none. An older WAM stored the place alone: then the
+/// key has no id, and the place counts once there is a list.
+pub struct Pick { key: Option<TrackKey>, place: u32 }
 
 /// Another audio track than the engine's own, by itself and once (rule 40).
 @derive(Copy, Eq) pub enum Auto { Untried, Asked { id: u64 }, Refused }
@@ -49,11 +41,11 @@ pub struct Choices {
     audio: Option<TrackPlace>
     auto: Auto
     plays: Option<u64>
-    /// The languages chosen for captions.
-    spoken: Vec<Spoken>
+    /// The language chosen for an audio track's captions; under 0 while it is not known what plays.
+    spoken: Map<u64, str>
 }
-pub fn Choices.new(move picks: Vec<Pick>, move audio: Option<TrackPlace>) -> Choices {
-    Choices { listed: .None, captions: false, picks, last_shown: .None, audio, auto: .Untried, plays: .None, spoken: [] }
+pub fn Choices.new() -> Choices {
+    Choices { listed: .None, captions: false, picks: [], last_shown: .None, audio: .None, auto: .Untried, plays: .None, spoken: Map.new() }
 }
 
 fn Choices.pick(c: Choices) -> Option<view Pick> {
@@ -131,37 +123,19 @@ fn File.automatic_text(f: File, for_deaf: bool) -> Option<TrackKey> {
     best
 }
 
-fn File.key(f: File, pick: Pick) -> Option<TrackKey> {
-    match pick {
-        .Off => .None
-        .File(track) => if track.id != 0 { .Some(file_key(track.id)) } else if track.among(f.text_ids()) is .Some(t) { .Some(file_key(t.id)) } else { .None }
-        .Beside(path) => .Some(beside_key(path))
-        .Captions => .Some(captions_key())
-        .Made(track) => .Some(made_key(track))
-    }
-}
-fn File.pick(f: File, key: TrackKey) -> Pick {
-    match key.origin {
-        .File => .File(TrackPlace { id: key.id, place: 0 }.among(f.text_ids()) ?? TrackPlace { id: key.id, place: 0 })
-        .Beside => .Beside(key.path.clone())
-        .Captions => .Captions
-        .Made => .Made(key.id)
-    }
-}
-
 /// The subtitles that are shown: what was chosen, or while that is not there, the automatic ones.
 pub fn File.text(f: File, prefs: Prefs) -> Option<TrackKey> {
     if f.tracks.pick() is .Some(pick) {
-        if pick is .Off { return .None }
-        if f.key(pick) is .Some(key) && f.is_listed(key) { return .Some(key) }
+        let .Some(key) = pick.key else { return .None }
+        if f.is_listed(key) { return .Some(key.clone()) }
+        if key.origin is .File && key.id == 0 && f.lists().text.get_view(pick.place.to_u64()) is .Some(t) { return .Some(t.key.clone()) }
     }
     f.automatic_text(prefs.captions_for_deaf)
 }
 
-pub fn File.choose(mut f: File, key: Option<TrackKey>) {
-    let pick: Pick = if key is .Some(k) { f.pick(k) } else { .Off }
-    f.tracks.picks.retain { p => p != pick }
-    f.tracks.picks.push(move pick)
+pub fn File.choose(mut f: File, move key: Option<TrackKey>) {
+    f.tracks.picks.retain { p => p.key != key }
+    f.tracks.picks.push(Pick { key, place: 0 })
 }
 
 /// Rule 42, or none if there is nothing to show.
@@ -187,8 +161,7 @@ pub fn File.add(mut f: File, path: str, exact: bool) {
 /// Takes subtitles off the list. If they were shown, what was chosen before them comes back.
 fn File.drop(mut f: File, key: TrackKey) {
     f.kept.added.retain { a => !a.is_key(key) }
-    let gone = f.pick(key)
-    f.tracks.picks.retain { p => p != gone }
+    f.tracks.picks.retain { p => !(p.key is .Some(k) && k == key) }
 }
 
 /// The audio track to ask for: the chosen one, or by itself another than the engine's.
@@ -216,9 +189,7 @@ fn File.audio_place(f: File) -> Option<TrackPlace> {
 /// The engine says what plays, and which wish that answers.
 fn File.hear_audio(mut f: File, asked: Option<u64>, plays: Option<u64>, mut news: core.news.News) {
     let before = std.mem.replace(mut f.tracks.plays, plays)
-    if before.is_none() {
-        for s in mut f.tracks.spoken { if s.track.is_none() { s.track = plays } }
-    }
+    if f.tracks.spoken.remove(0) is .Some(code) { f.tracks.spoken.insert(plays ?? 0, move code) }
     if f.tracks.audio.is_some() && f.audio_wish() == asked && plays == asked && plays is .Some(id) && before.is_some() && before != plays {
         news.tell(.AudioNow(id))
     }
@@ -240,7 +211,7 @@ pub fn File.weigh_audio(mut f: File, answered: Option<u64>, mut news: core.news.
 }
 
 pub fn File.caption_language(f: File) -> str {
-    if find(f.tracks.spoken, f.tracks.plays) is .Some(code) { return code }
+    if f.tracks.spoken.lookup(f.tracks.plays ?? 0) is .Some(code) { return code }
     let .Some(plays) = f.tracks.plays else { return "" }
     for t in f.lists().audio { if t.id == plays { return t.language.clone() } }
     ""
@@ -250,16 +221,18 @@ fn File.stored_audio(f: File) -> Option<TrackPlace> {
     if f.tracks.audio is .Some(chosen) { .Some(chosen.among(f.audio_ids()) ?? chosen.clone()) } else { .None }
 }
 /// How subtitles are stored: made ones as their file, or else as what they were made from.
-fn File.stored(f: File, pick: Pick) -> Option<TextMemory> {
-    match pick {
-        .Off => .Some(.Off)
-        .File(track) => .Some(.File(track.among(f.text_ids()) ?? track))
-        .Beside(path) => .Some(.Beside(path.clone()))
+fn File.stored(f: File, key: TrackKey, place: u32) -> Option<TextMemory> {
+    match key.origin {
+        .File => {
+            let track = TrackPlace { id: key.id, place }
+            .Some(.File(track.among(f.text_ids()) ?? track))
+        }
+        .Beside => .Some(.Beside(key.path.clone()))
         .Captions => .Some(.Captions)
-        .Made(track) => {
-            let .Some(made) = f.made(track) else { return .None }
+        .Made => {
+            let .Some(made) = f.made(key.id) else { return .None }
             if !made.path.is_empty() { return .Some(.Beside(made.path.clone())) }
-            if made.of is .Some(key) { f.stored(f.pick(key)) } else { .None }
+            if made.of is .Some(source) { f.stored(source, 0) } else { .None }
         }
     }
 }
@@ -269,7 +242,18 @@ fn File.stored_text(f: File) -> TextMemory {
     let i = f.tracks.picks.len()
     while i > 0 {
         i -= 1
-        if f.stored(f.tracks.picks[i]) is .Some(memory) { return memory }
+        let pick = f.tracks.picks[i]
+        let .Some(key) = pick.key else { return .Off }
+        if f.stored(key, pick.place) is .Some(memory) { return memory }
     }
     .Unset
+}
+fn remembered_text(text: TextMemory) -> Option<Pick> {
+    match text {
+        .Unset => .None
+        .Off => .Some(Pick { key: .None, place: 0 })
+        .File(track) => .Some(Pick { key: .Some(file_key(track.id)), place: track.place })
+        .Beside(path) => .Some(Pick { key: .Some(beside_key(path)), place: 0 })
+        .Captions => .Some(Pick { key: .Some(captions_key()), place: 0 })
+    }
 }

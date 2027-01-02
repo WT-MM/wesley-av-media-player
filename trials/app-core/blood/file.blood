@@ -4,10 +4,16 @@ namespace core
 pub struct Edit { from: Place, to: Option<Place>, speed: f64, keep_pitch: bool, crop: Crop }
 fn Edit.new() -> Edit { Edit { from: START, to: .None, speed: 1.0, keep_pitch: true, crop: Crop { x: 0.0, y: 0.0, width: 1.0, height: 1.0 } } }
 
+const NOTHING: Facts = Facts {
+    engine: .Native, duration: 0.0, last: 0.0, width: 0.0, height: 0.0, stored_width: 0, stored_height: 0, turns: 0, hdr: false,
+    audio: .None, audio_asked: .None, live: false, delays_audio: false, deinterlaces: false, repeats: false,
+}
+
 /// Linear: it can only be given to `leave`, which sees to what a file leaves behind.
-/// What a new entry of a playlist replaces is `facts`, `motion`, `looping`, `edit`, `tracks` and `kept`.
 pub linear struct File {
     number: u64
+    /// The number of its entry; another than `number`, for an entry needs no new session.
+    begun: u64
     source: Source
     text_delay: f64
     /// As wished. An engine that cannot do it shows none.
@@ -23,23 +29,20 @@ pub linear struct File {
     kept: Kept
 }
 
-pub fn File.new(number: u64, move source: Source, memory: Option<Memory>, resume: f64, move kept: Kept, prefs: Prefs, mut ids: Numbers) -> File {
-    let start = place(resume) ?? START
-    let motion = Motion.new(START)
-    motion.seek(if start >= 5.0 { start } else { START }, mut ids)
-    let f = File {
-        number, source, text_delay: 0.0, audio_delay: 0.0, picture: Picture { turns: 0, flip_h: false, flip_v: false, deinterlace: false },
-        facts: .None, entry: 0, motion, looping: .None, edit: Edit.new(), tracks: Choices.new([], .None), kept,
+fn File.fresh(move source: Source, at: Place, mut ids: Numbers) -> File {
+    let number = ids.next()
+    File {
+        number, begun: number, source, text_delay: 0.0, audio_delay: 0.0, picture: Picture { turns: 0, flip_h: false, flip_v: false, deinterlace: false },
+        facts: .None, entry: 0, motion: Motion.new(at), looping: .None, edit: Edit.new(), tracks: Choices.new(), kept: Kept.new(),
     }
+}
+pub fn File.new(move source: Source, memory: Option<Memory>, resume: f64, prefs: Prefs, mut ids: Numbers) -> File {
+    let f = File.fresh(move source, START, mut ids)
+    let start = place(resume) ?? START
+    f.seek(if start >= 5.0 { start } else { START }, mut ids)
     if memory is .Some(m) {
-        f.tracks.audio = m.audio
-        match m.text {
-            .Unset => {}
-            .Off => { f.tracks.picks.push(.Off) }
-            .File(track) => { f.tracks.picks.push(.File(track)) }
-            .Beside(path) => { f.tracks.picks.push(.Beside(path.clone())) }
-            .Captions => { f.tracks.picks.push(.Captions) }
-        }
+        f.tracks.audio = m.audio.clone()
+        if remembered_text(m.text) is .Some(pick) { f.tracks.picks.push(pick) }
         f.text_delay = delay(m.text_delay, 60.0) ?? 0.0
         f.looping = remembered(m.repeats)
         if prefs.remember_rotation && m.turned is .Some(t) { f.picture = Picture { turns: t.turns % 4, flip_h: t.flip_h, flip_v: t.flip_v, deinterlace: false } }
@@ -59,7 +62,9 @@ pub fn File.leave(move f: File, for_good: bool, mut job: Option<Job>, mut news: 
     kept
 }
 
-pub fn File.end(f: File) -> Place { if f.facts is .Some(facts) { place(facts.duration) ?? START } else { START } }
+/// What is known of the file: before it opens, nothing.
+pub fn File.known(f: File) -> Facts { match f.facts { .Some(facts) => facts.clone(), .None => NOTHING } }
+pub fn File.end(f: File) -> Place { place(f.known().duration) ?? START }
 pub fn File.here(f: File) -> Place { f.motion.here() }
 pub fn File.seek(mut f: File, to: Place, mut ids: Numbers) { f.motion.seek(to.within(f.end()), mut ids) }
 
@@ -79,7 +84,7 @@ fn File.is_at_end(f: File) -> bool {
     let end = f.end()
     if m.play is .Over(_) { return true }
     if !m.is_steady() || end == 0.0 { return false }
-    let last = if f.facts is .Some(facts) { facts.last } else { 0.0 }
+    let last = f.known().last
     let stop: f64 = if !(m.play is .On) && last > 0.0 && last >= end - 0.25 && last < end { last } else { end }
     m.heard >= stop - m.left.max(0.05)
 }
@@ -184,8 +189,8 @@ pub fn File.opened(mut f: File, mut s: Session, entry: u32, at: f64, move facts:
     let was_open = f.facts.is_some()
     s.live = .Some(Live.new(asked))
     let next = !first && entry > f.entry
+    if next { f.start_entry(place(at) ?? START, mut ids) }
     f.entry = entry
-    if next { f.start_entry(place(at) ?? START) }
     if facts.engine is .Native { f.tracks.listed = .None }
     f.facts = .Some(move facts)
     f.motion.cut(f.end())
@@ -208,15 +213,16 @@ pub fn File.opened(mut f: File, mut s: Session, entry: u32, at: f64, move facts:
     }
 }
 
-fn File.start_entry(mut f: File, at: Place) {
-    let off = f.tracks.pick() is .Some(pick) && pick is .Off
-    let play = f.motion.play
-    f.motion = Motion.new(at)
-    if !(play is .On) { f.motion.play = .Off }
-    f.looping = .None
-    f.edit = Edit.new()
-    f.tracks = Choices.new(if off { [.Off] } else { [] }, .None)
-    f.kept = Kept.new()
+/// What a new entry of a playlist takes over is named here. All else is fresh.
+fn File.start_entry(mut f: File, at: Place, mut ids: Numbers) {
+    let fresh = File.fresh(f.source.clone(), at, mut ids)
+    let File { number, text_delay, audio_delay, picture, motion, tracks, .. } = std.mem.replace(mut f, move fresh)
+    f.number = number
+    f.text_delay = text_delay
+    f.audio_delay = audio_delay
+    f.picture = move picture
+    if !(motion.play is .On) { f.motion.play = .Off }
+    if tracks.pick() is .Some(pick) && pick.key.is_none() { f.choose(.None) }
 }
 
 // --- Picture and Quick Edit
@@ -224,14 +230,8 @@ fn File.start_entry(mut f: File, at: Place) {
 pub fn File.turn(mut f: File, quarters: i32) { f.picture.turns = ((f.picture.turns.to_i64() + quarters.to_i64()) % 4 + 4).to_u32() % 4 }
 
 /// As the engine does it.
-pub fn File.shown_picture(f: File) -> Picture {
-    let can = if f.facts is .Some(facts) { facts.deinterlaces } else { false }
-    Picture { deinterlace: f.picture.deinterlace && can, ..f.picture }
-}
-pub fn File.shown_audio_delay(f: File) -> f64 {
-    let can = if f.facts is .Some(facts) { facts.delays_audio } else { false }
-    if can { f.audio_delay } else { 0.0 }
-}
+pub fn File.shown_picture(f: File) -> Picture { Picture { deinterlace: f.picture.deinterlace && f.known().deinterlaces, ..f.picture } }
+pub fn File.shown_audio_delay(f: File) -> f64 { if f.known().delays_audio { f.audio_delay } else { 0.0 } }
 
 pub fn File.edit_from(mut f: File, to: Place) {
     f.edit.from = to.within(f.end())
@@ -251,9 +251,8 @@ pub fn File.edit_crop(mut f: File, c: Crop) {
 }
 
 pub fn File.size(f: File) -> (f64, f64) {
-    let .Some(facts) = f.facts else { return (0.0, 0.0) }
-    let width: f64 = place(facts.width) ?? START
-    let height: f64 = place(facts.height) ?? START
+    let width: f64 = place(f.known().width) ?? START
+    let height: f64 = place(f.known().height) ?? START
     if f.picture.turns % 2 == 0 { (width, height) } else { (height, width) }
 }
 
@@ -270,7 +269,7 @@ pub fn File.may_export(f: File, format: Format) fails { Why } {
         if out - f.edit.from <= 0.001 { fail .EmptySelection }
     }
     if !(format is .Mp4H264) && !(format is .MkvCopy && !f.copies(format)) { return }
-    let .Some(facts) = f.facts else { return }
+    let facts = f.known()
     let sides = f.size()
     if facts.stored_width > 0 && facts.stored_height > 0 {
         sides = (facts.stored_width.to_f64(), facts.stored_height.to_f64())

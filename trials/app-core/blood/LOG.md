@@ -18,7 +18,8 @@ Kept while writing. "Shape" means that the design changed because of it; "slip" 
 | 10 | "`w` is left moved-out at exit 1", at the last arm of a match of 60 | the cause was `format: w.format` 50 lines above. Found by taking arms out one by one: ten minutes, the longest stop of all | slip, misleading |
 | 11 | lint: dropped failures in `Queue.shift` and `remove` (`insert`, `remove` can fail) | nothing: the index is checked a line before. Blood has no way to say so but a trap | none |
 | 12 | lint: `Motion` is a large `Copy` type; `Numbers` could be `Copy` | nothing. `Numbers` must not be `Copy`, or a number could come twice | none |
-| 13 | no impl of `Show` for a foreign type, no values in release asserts | the model's test builds its own message | slip |
+| 13 | lint: six `_ =>` in `catch` | the error's name instead | slip |
+| 14 | no impl of `Show` for a foreign type, no values in release asserts | the model's test builds its own message | slip |
 
 Nothing was refused for an effect or an unhandled error: `fails { Why }` was right the first time in all seven places.
 
@@ -30,6 +31,7 @@ Nothing was refused for an effect or an unhandled error: `fails { Why }` was rig
 - It did so only after it was sharpened. The first version proved 4 of 8 deliberate breaks wrong, because it asked the
   core about itself. Now the toy world keeps its own finger, aim and device, and 13 of 14 are caught; the last one
   (open at another place) only costs a seek more since the change above.
+- It held through the third revision: a rewrite of a third of the files, and the model said "Proved" again after seconds.
 - It is a small world: one file, three places, two unanswered moves, no lists, no queue. 70,036 states, 548,541 steps,
   all of them seen. With loops it stops at 300,000 states and proves nothing, it only looks.
 
@@ -38,6 +40,10 @@ Nothing was refused for an effect or an unhandled error: `fails { Why }` was rig
 - **Rule 46, by long walks only** (1 of 100,000 of 60 steps, 1 of 8,000 of 600; no scene). I had taken "no list is due"
   for "the list was taken". Another folder's list came first, the queue was one by hand by then, and it went on by
   itself. Every type was right; the sentence was wrong.
+
+- **What the harness itself gets wrong**: a file that has ended opens again under a finger, and Play starts it over. That
+  seek ends the drag, but the session is not up, so the judge does not see it and goes on counting a drag (1 of 20,000 walks
+  of 600 steps, seed 3010255). It also wants the place to be 0 by then, which no core can do with a finger on it.
 
 ## What neither noticed
 
