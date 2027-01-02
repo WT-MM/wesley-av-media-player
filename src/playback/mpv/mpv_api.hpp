@@ -17,6 +17,7 @@ namespace wam::playback::mpv {
   X(mpv_free) \
   X(mpv_get_property) \
   X(mpv_get_property_string) \
+  X(mpv_get_time_us) \
   X(mpv_initialize) \
   X(mpv_observe_property) \
   X(mpv_render_context_create) \
