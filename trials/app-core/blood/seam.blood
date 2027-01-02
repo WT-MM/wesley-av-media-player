@@ -1,0 +1,45 @@
+/// app_core.h for a core in Blood. core.blood has `Core` with three functions:
+/// `Core.new() -> Core`, `Core.update(mut c: Core, move event: Event, mut out: Vec<Effect>)`
+/// and `Core.view(c: Core) -> View`. schema.py writes messages.blood beside them.
+namespace core
+
+/// One more than the number of bytes, or minus the bytes that did not fit, minus one.
+fn give(bytes: [u8], mut into: [u8]) -> i64 {
+    if bytes.len() > into.len() { return 0 - bytes.len().to_i64() - 1 }
+    for i in 0..bytes.len() { into[i] = bytes[i] }
+    bytes.len().to_i64() + 1
+}
+
+fn decode(event: [u8]) -> Event fails { std.Malformed, bind.TooLarge } {
+    let r = bind.reader(event)?
+    let e = bind.Pack.unpack(event, mut r)?
+    bind.finished(event, r)?
+    e
+}
+
+@export("app_core_new") pub fn app_core_new() -> u64 {
+    match std.hot.try_box_new<Core>(Core.new()) { .Ok(h) => h, .Err(_) => 0 }
+}
+
+@export("app_core_send") pub fn app_core_send(core: u64, event: [u8], mut into: [u8]) -> i64 {
+    let e = decode(event) catch { _ => { return 0 - 1 } }
+    let .Some(out) = std.hot.try_with_box_mut<Core, Vec<Effect>>(core, { mut c =>
+        let list = Vec.new<Effect>()
+        c.update(move e, mut list)
+        list
+    }) else { return 0 }
+    let bytes: buf<u8> = std.buf.new<u8>()
+    out.pack(mut bytes)
+    give(bytes.view_of(), mut into)
+}
+
+@export("app_core_show") pub fn app_core_show(core: u64, mut into: [u8]) -> i64 {
+    let .Some(view) = std.hot.try_with_box_mut<Core, View>(core, { mut c => c.view() }) else { return 0 }
+    let bytes: buf<u8> = std.buf.new<u8>()
+    view.pack(mut bytes)
+    give(bytes.view_of(), mut into)
+}
+
+@export("app_core_free") pub fn app_core_free(core: u64) -> i32 { if std.hot.try_box_drop<Core>(core) { 1 } else { 2 } }
+
+pub fn main() {}

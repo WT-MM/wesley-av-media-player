@@ -1,0 +1,21 @@
+/// A core that does nothing, to show that the seam works. To be written.
+namespace core
+
+pub struct Core { volume: f64 }
+
+fn Core.new() -> Core { Core { volume: 1.0 } }
+
+fn Core.update(mut c: Core, move event: Event, mut out: Vec<Effect>) {
+    match move event {
+        .Volume { to } => { c.volume = to }
+        _ => {}
+    }
+}
+
+fn Core.view(c: Core) -> View {
+    View {
+        file: .None, volume: c.volume, muted: false, rate: 1.0, format: .Mp4H264,
+        queue: Vec.new<str>(), current: 0, next: false, previous: false, repeat: .Off, folder_queue: true, listing: false,
+        job: .None, asking: false,
+    }
+}

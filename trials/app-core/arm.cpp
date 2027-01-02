@@ -40,6 +40,7 @@ Arm::Arm(const std::string& path) : library_(path) {
   find(send, "app_core_send");
   find(show, "app_core_show");
   find(free, "app_core_free");
+  calls = reinterpret_cast<decltype(calls)>(library_.symbol("app_core_calls"));
 }
 
 Core::Core(const Arm& arm, bool watched) : arm_(arm), watched_(watched), core_(arm.make()), buffer_(1 << 21) {

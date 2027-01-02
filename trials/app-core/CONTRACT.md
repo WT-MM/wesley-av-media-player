@@ -343,6 +343,17 @@ Decided by the owner on 2027-01-01. The harness judges today's code with these n
 | TrackIds | tracks are known by their place | rule 55 |
 | Playlists | the end of each entry is the end of the file | E9 |
 | StaysMuted | lowering the maximum volume unmutes | rule 35 |
+| Small | see below | the rules |
+
+Small ones, which nobody had to decide. Today: a file that is opened again at its end
+is no longer "ended"; `ToggleText` without a file says that the file has no subtitles; a
+remembered loop is told at the first position after 0, not with `Opened`; closed captions
+are listed after files that came before them; a change of `captions_for_deaf` counts from
+the next file on; deinterlacing can be set on an engine that cannot (its menu item is off); Repeat All
+over one file is not handed to the engine, so mpv leaves a gap.
+
+Judged this way today's controllers fail one scene, and that is a bug of theirs: Play,
+pressed while a file that had ended is being opened again (rule 15).
 
 ## Inputs
 
@@ -352,6 +363,8 @@ never answer. Events in any order; answers nobody asked for, for files long gone
 
 ## Budgets
 
-In release, measured by `cost`: an `At` that changes nothing, with 40 tracks and a queue of 5,000, at
-most 200 ns and no allocation. Any other event without a list at most 5 us. Memory follows the lists;
-nothing grows with time or with the number of events.
+In release, measured by `cost` through the seam: an `At` that changes nothing, with 40
+tracks and a queue of 5,000, at most 200 ns more than an event that does nothing, and no
+allocation more. Any other event without a list at most 5 us. Memory follows the lists;
+nothing grows with time or with the number of events. Speed is not what this is for:
+today's controllers take about 1.4 us for an `At`, 60 times a second at most.

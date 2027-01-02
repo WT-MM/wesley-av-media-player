@@ -80,25 +80,28 @@ class Engine final : public NativeEngine {
   OutputDevice device;
   QUrl source;
   std::shared_ptr<wam::media::MediaSourceDescriptor> descriptor;
+  std::uint32_t calls{0}, same{0};  // all, and those that changed nothing
+
+  template <class T> bool take(T& kept, T value) { return ++calls, same += kept == value ? 1 : 0, kept = value, true; }
 
   bool open(const QUrl& url, double at, bool start_paused, std::optional<std::uint64_t> preferred) override {
-    ++opens, source = url, opened_at = at, paused = start_paused, audio = preferred, device = player_.nativeOutput();
+    ++calls, ++opens, source = url, opened_at = at, paused = start_paused, audio = preferred, device = player_.nativeOutput();
     descriptor.reset(), seek.reset(), preview.reset();
     up = true, ready = false;
     return true;
   }
   bool stop() override { return up = ready = false, stopped = true; }
-  PauseDisposition setPaused(bool value) override { return up ? (paused = value, PauseDisposition::NativeHandled) : PauseDisposition::NotOwned; }
-  PreviewHandoffDisposition preparePreviewHandoff() override { return ready ? PreviewHandoffDisposition::Prepared : PreviewHandoffDisposition::Deferred; }
-  PreviewDisposition previewFrame(double target, std::uint64_t gesture, std::uint64_t request) override { return ready ? (preview = {gesture, request, target, false}, PreviewDisposition::Accepted) : PreviewDisposition::NotOwned; }
+  PauseDisposition setPaused(bool value) override { return up ? (take(paused, value), PauseDisposition::NativeHandled) : PauseDisposition::NotOwned; }
+  PreviewHandoffDisposition preparePreviewHandoff() override { return ++calls, ready ? PreviewHandoffDisposition::Prepared : PreviewHandoffDisposition::Deferred; }
+  PreviewDisposition previewFrame(double target, std::uint64_t gesture, std::uint64_t request) override { return ready ? (++calls, preview = {gesture, request, target, false}, PreviewDisposition::Accepted) : PreviewDisposition::NotOwned; }
   SeekDisposition commitSeek(double target, std::uint64_t gesture, std::uint64_t request, bool then_paused) override {
     if (!ready) return SeekDisposition::NotOwned;  // the router, before a file is prepared
-    return paused = then_paused, seek = {gesture, request, target, stepping}, SeekDisposition::NativeHandled;
+    return ++calls, paused = then_paused, seek = {gesture, request, target, stepping}, SeekDisposition::NativeHandled;
   }
-  bool setGain(float value) override { return gain = value, true; }
-  bool setMuted(bool value) override { return muted = value, true; }
-  bool setRate(double value) override { return rate = value, true; }
-  bool setPreservePitch(bool value) override { return pitch = value, true; }
+  bool setGain(float value) override { return take(gain, static_cast<double>(value)); }
+  bool setMuted(bool value) override { return take(muted, value); }
+  bool setRate(double value) override { return take(rate, value); }
+  bool setPreservePitch(bool value) override { return take(pitch, value); }
   bool nativeOwnsTransport() const noexcept override { return up; }
   bool needsFallbackRenderContext() const noexcept override { return false; }
   bool acceptsFallbackPlaybackEvents() const noexcept override { return false; }
@@ -164,6 +167,8 @@ class Today {
     settle();
     return std::move(said_);
   }
+
+  void calls(std::uint32_t* all, std::uint32_t* same) const { *all = engine_->calls, *same = engine_->same; }
 
   [[nodiscard]] View view() {
     View view;
@@ -644,4 +649,6 @@ std::int64_t app_core_send(std::uint64_t core, const std::uint8_t* event, std::s
 }
 std::int64_t app_core_show(std::uint64_t core, std::uint8_t* into, std::size_t room) { return give(of(core).view(), into, room); }
 std::int32_t app_core_free(std::uint64_t core) { return delete &of(core), 1; }
+// For `cost`: the calls that the engine got, and how many of them changed nothing.
+void app_core_calls(std::uint64_t core, std::uint32_t* calls, std::uint32_t* same) { of(core).calls(calls, same); }
 }

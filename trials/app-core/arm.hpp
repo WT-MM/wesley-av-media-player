@@ -22,6 +22,8 @@ class Arm {
   decltype(&app_core_send) send;
   decltype(&app_core_show) show;
   decltype(&app_core_free) free;
+  // Only today's arm: the calls its engine got, and those that changed nothing.
+  void (*calls)(std::uint64_t core, std::uint32_t* all, std::uint32_t* same);
 
  private:
   trial::Library library_;
@@ -59,6 +61,7 @@ class Core {
   };
   [[nodiscard]] const std::optional<Told>& told() const { return told_; }
   [[nodiscard]] bool dragging() const { return dragging_; }
+  [[nodiscard]] std::uint64_t handle() const { return core_; }
 
   // The first rule that was broken, and by which event. Empty so far.
   std::string broken;
