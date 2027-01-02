@@ -147,3 +147,30 @@ each other: 1,000,000 walks of 90 steps and 400 of 3,000, 98.8 million events, n
 on purpose, all noticed by scenes and walks; ASan and UBSan quiet on the scenes and the walks they were given. Not compiled
 with GCC or MSYS2: neither is on this Mac; Apple clang 21 and Homebrew's clang 21 with -Weverything have nothing to say but
 about style.
+
+## After that: lengths that change, C++ only (92be9dac, 2960dcca)
+
+Built from the contract's text before anything was run: 200 scenes right, 11 of 40,000 walks not, and for two older faults that
+this version, 68818e9e and Blood have alike. A file that starts over took the finger off the slider; a place asked for while
+opening was taken for the remembered one if both lay beyond the end. Walks with lengths that change were the first to get there.
+Mended in C++; the Blood version stays at 68818e9e and has both. Then 1,000,000 walks of 90 steps and 400 of 3,000, and 6,000
+under ASan and UBSan. Three walks in the million object: two (110281596, 110892626) want the next file although "stop at the end"
+was chosen meanwhile, one (110999980) keeps a place beyond the end that the core brought into the file. Nothing was changed for
+them; the contract's author has both. Of 122 breaks I ran the seven for this change and one more: six are noticed. Not noticed: a
+finger beyond a shorter end gets no picture (real), and a place heard beyond it stays (cannot happen while engines keep E13).
+
+## The other C++ version (8c2a08fe), read when mine had passed
+
+*I would take*: its session, which is in the file as `variant<Opening, Live>` from the start, so that my first fault had no form
+there; wishes for tracks as a variant with `Automatic`, `Off` and an older WAM's `Place` by name; `best()`, three plain steps for
+automatic subtitles; `goOn()`, one function for the end and for the list that it waited for; one slot for each engine command, so
+that "at most one, in this order" is a type; handlers as plain overloads, which hold no references.
+
+*I would not defend in mine*: tables of lambdas returned from functions (they brought the dangling reference, and the slow
+rebuild); `Pick`, where no key means off and id 0 an older WAM; the packed score of automatic subtitles; `OverForList`, a matter of
+the queue inside `Play`; the record worked out before and after every event, where a file could keep the one saved last, empty in a
+fresh file; `Held`, which only stops debug builds.
+
+*I would keep*: moves as wishes with a number, compared with what an engine was given, so that no handler sends one; `Motion` by
+itself, without files or tracks; `conclude`, for what depends on two reports; an entry that names what stays; `Place`.
+
