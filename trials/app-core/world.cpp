@@ -49,6 +49,8 @@ Film film(const std::string& name) {
   film.native = local && film.entries == 1 && roll(3) != 0;
   film.known = local && film.entries == 1 && roll(4) != 0;
   film.captions = roll(4) == 0;
+  if (!film.audio.empty() && roll(3) == 0) film.more_audio.push_back({7, false, rank("de"), "de"});
+  if (roll(3) == 0) film.more_text.push_back({{Origin::File, 40, ""}, false, false, false, true, rank("de"), "de"});
   return film;
 }
 
@@ -78,7 +80,9 @@ Event World::open(const std::string& name, std::vector<std::string> text) const 
 }
 
 std::optional<std::uint64_t> World::playable(std::optional<std::uint64_t> wanted) {
-  const auto& tracks = film(now->source.name).audio;
+  const Film film = app_core::film(now->source.name);
+  auto tracks = film.audio;
+  if (now->facts.engine == Engine::Mpv) tracks.insert(tracks.end(), film.more_audio.begin(), film.more_audio.end());
   if (tracks.empty()) return std::nullopt;
   const bool there = wanted && std::any_of(tracks.begin(), tracks.end(), [&](const AudioTrack& each) { return each.id == *wanted; });
   // The third track of any file is one that the native engine cannot play.
@@ -119,9 +123,12 @@ void World::begin(std::uint32_t entry, double at) {
   facts.audio = playable(now->settings.audio);
   say(kEngine, event::Opened{now->number, entry, now->position, facts});
   if (facts.engine == Engine::Mpv) {
+    auto audio = film.audio;
+    audio.insert(audio.end(), film.more_audio.begin(), film.more_audio.end());
     auto text = film.text;
+    text.insert(text.end(), film.more_text.begin(), film.more_text.end());
     for (auto& each : text) each.key.id += entry - 1;
-    say(kEngine, event::Listed{now->number, film.audio, std::move(text), film.chapters});
+    say(kEngine, event::Listed{now->number, std::move(audio), std::move(text), film.chapters});
   }
   if (film.captions && facts.engine == Engine::Native) say(kEngine, event::SawCaptions{now->number});
 }
