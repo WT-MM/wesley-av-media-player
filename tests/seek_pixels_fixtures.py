@@ -24,6 +24,14 @@ make('h264-open.mp4', *SOURCE, *X264, f'{GOP}:bframes=3:ref=4:open-gop=1')
 make('h264-no-idr.mp4', '-ss', '1.5', '-i', str(root / 'h264-open.mp4'), '-c', 'copy')
 make('hevc-cra.mp4', *SOURCE, *X265, f'{GOP}:bframes=3:open-gop=1:log-level=none')
 make('hevc-idr10.mp4', *SOURCE, '-pix_fmt', 'yuv420p10le', *X265, f'{GOP}:bframes=3:open-gop=0:log-level=none')
+# The same pictures, from each reader.
+for name, kinds in {'h264-open': ('mkv', 'ts', 'flv'), 'hevc-cra': ('mkv', 'ts')}.items():
+    for kind in kinds:
+        make(f'{name}.{kind}', '-i', str(root / f'{name}.mp4'), '-c', 'copy')
+
+# As broadcast: parameter sets before every recovery point, so that a transport
+# stream can be started at each, and no IDR picture after the first.
+make('h264-broadcast.ts', *SOURCE, *X264, f'{GOP}:bframes=3:ref=4:open-gop=1:repeat-headers=1')
 
 # No encoder writes BLA pictures. They are what a splice makes of CRA pictures,
 # with the same slice header, so only the unit type changes. Without B pictures

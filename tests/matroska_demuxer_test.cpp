@@ -379,6 +379,8 @@ struct BuiltBlock {
   std::vector<ByteRange> frames;
   std::uint64_t containerOffset{0};
   std::int64_t tick{0};
+  // Where it is decoded, if that is not in the order of the ticks.
+  std::optional<std::int64_t> decodedAt;
   std::uint64_t firstOrdinal{0};
   std::uint16_t frameCount{0};
   bool keyFrame{false};
@@ -612,6 +614,9 @@ struct FixtureSpec {
   // AAC-sized grid, for codecs whose packets have a shape of their own.
   std::vector<std::pair<std::int64_t, Bytes>> audioBlocks;
   std::optional<double> audioOutputSamplingFrequency;
+  // Pictures (tick, key) in the first Cluster: before its first one if they begin
+  // with a key picture, else behind it.
+  std::vector<std::pair<std::int64_t, bool>> earlyPictures;
   // Raw TrackEntry elements appended after the ones above.
   Bytes extraTrackEntries;
 };
@@ -927,6 +932,18 @@ Fixture buildFixture(const FixtureSpec& spec) {
       }
     }
   }
+  for (const auto& [tick, key] : spec.earlyPictures) {
+    const std::array<std::size_t, 1> sizes{32};
+    BuiltBlock block = buildSimpleBlock(
+        spec.videoTrackNumber, tick,
+        static_cast<std::int16_t>(tick - static_cast<std::int64_t>(spec.clusterTimestamps[0])),
+        key, false, false, Lacing::None, sizes, fill);
+    block.video = true;
+    if (!spec.earlyPictures.front().second) {
+      block.decodedAt = static_cast<std::int64_t>(spec.clusterTimestamps[0]);
+    }
+    clusterBlocks[0].push_back(std::move(block));
+  }
   const auto clusterAt = [&spec](std::int64_t tick) {
     std::size_t cluster = 0;
     for (std::size_t index = 0; index < spec.clusterTimestamps.size();
@@ -1016,7 +1033,8 @@ Fixture buildFixture(const FixtureSpec& spec) {
        ++index) {
     std::stable_sort(clusterBlocks[index].begin(), clusterBlocks[index].end(),
                      [](const BuiltBlock& lhs, const BuiltBlock& rhs) {
-                       return lhs.tick < rhs.tick;
+                       return lhs.decodedAt.value_or(lhs.tick) <
+                              rhs.decodedAt.value_or(rhs.tick);
                      });
     clusters.push_back(buildCluster(spec.clusterTimestamps[index],
                                     std::move(clusterBlocks[index]),

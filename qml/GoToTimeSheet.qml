@@ -105,12 +105,19 @@ FocusScope {
         anchors.margins: 14
         spacing: 8
 
-        Text {
+        AppText {
             text: "Go to Time"
             color: sheet.foreground
             font.pixelSize: 13
             font.weight: Font.DemiBold
             Accessible.ignored: true
+        }
+
+        AppText {
+            id: fieldText
+            visible: false
+            shown: sheet.shown
+            font.pixelSize: 14
         }
 
         TextField {
@@ -122,7 +129,7 @@ FocusScope {
             placeholderTextColor: sheet.secondary
             selectionColor: sheet.dark ? "#4d7dd3" : "#9ec0f5"
             selectedTextColor: sheet.foreground
-            font.pixelSize: 14
+            font: fieldText.font
             inputMethodHints: Qt.ImhPreferNumbers
             Accessible.name: "Time to go to"
             Accessible.description: "Hours, minutes and seconds, for example 1:02:03, 2:03 or 93. Enter goes, Escape cancels."
@@ -139,7 +146,7 @@ FocusScope {
             Keys.onEscapePressed: sheet.close()
         }
 
-        Text {
+        AppText {
             objectName: "goToTimeMessage"
             width: parent.width
             visible: sheet.message.length > 0

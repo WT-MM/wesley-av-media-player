@@ -391,6 +391,13 @@ bool UnitReader::give(std::size_t end, Unit& unit) {
   unit = {unitPts_, unitDts_, pesOffset_, pesSkip_, randomAccess_, false, bytes, {}};
   if (cutsPictures()) {
     const unsigned needed = codec_ == MediaCodec::Hevc ? 0b111U : 0b11U;
+    // The I picture of an open GOP. Only worth a look where a stream can begin.
+    if (codec_ == MediaCodec::H264 && !intra_ && parameterSets_ == needed) {
+      intra_ = std::ranges::any_of(nals_, [&](const NalRange& nal) {
+        return (bytes[nal.offset] & std::byte{0x1F}) == std::byte{6} &&
+               marksRecoveryPoint(bytes.subspan(nal.offset, nal.size));
+      });
+    }
     unit.keyFrame |= intra_;
     unit.cold = intra_ && parameterSets_ == needed;
     unit.nals = nals_;

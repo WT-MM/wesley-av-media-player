@@ -12,12 +12,14 @@
 #include "media/codec/opus.hpp"
 #include "media/matroska_flac.hpp"
 #include "media/matroska_vorbis.hpp"
+#include "media/matroska_file.hpp"
 #include "media/media_iso_color.hpp"
 #include "media/media_codec_facts.hpp"
 #include "media/video_codec_configuration.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -338,6 +340,9 @@ struct AssetState {
   std::optional<TrackRuntime> audio;
   std::vector<MatroskaClusterIndexEntry> clusters;
   std::vector<MatroskaCueIndexEntry> cues;
+  // Set once a cursor has read enough access units to know that SBR does not
+  // ride in them. It holds for the track, so no later cursor asks again.
+  mutable std::atomic<bool> aacSbrRuledOut{false};
 
   [[nodiscard]] bool sameSize() const noexcept {
     return reader->size() == readerSize;
@@ -3046,7 +3051,8 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
               static_cast<std::size_t>(block.frames[0].bytes.size);
           const auto presentation =
               timeFromSignedTick(*tick, state.timestampScaleNanoseconds);
-          if (!presentation || presentation->value < 0) {
+          // Below zero too: what a cut left of an open GOP. It is not shown.
+          if (!presentation) {
             return MatroskaCursorFailure{MediaRefusalClass::InvalidTimeline,
                                          "invalid video presentation time"};
           }
@@ -3130,8 +3136,9 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
             }
           }
           // A_AAC's CodecPrivate cannot say whether SBR rides implicitly in
-          // the access units; the first ones each cursor emits are scanned.
-          if (state.audio->codec == MediaCodec::Aac) {
+          // the access units; the first ones a cursor emits are scanned.
+          if (state.audio->codec == MediaCodec::Aac &&
+              !state.aacSbrRuledOut.load(std::memory_order_relaxed)) {
             if (!impl_->aacSbrCheckArmed) {
               impl_->aacSbrCheckArmed = true;
               const auto config = codec::aacLcAudioSpecificConfig(
@@ -3158,6 +3165,9 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
               if (const char* refusal = impl_->aacSbrCheck.add(unit)) {
                 return MatroskaCursorFailure{MediaRefusalClass::UnsupportedTrack,
                                              refusal};
+              }
+              if (impl_->aacSbrCheck.ruledOut()) {
+                state.aacSbrRuledOut.store(true, std::memory_order_relaxed);
               }
             }
           }
@@ -4711,6 +4721,24 @@ MatroskaPrepareOutcome prepareMatroska(
         }
 
       }
+      // A key picture before time zero has no Cue, for those have no sign. The
+      // last one is where the film starts from, if none is at zero itself.
+      if (state->cues.front().timestampTick > 0) {
+        TrackWalk walk(metadata, state->limits, state->constraints,
+                       state->video->entry.number, state->clusters, cancellation);
+        std::optional<MatroskaCueIndexEntry> early;
+        static_cast<void>(walk.visit(
+            0, state->clusters.size(), [&](std::size_t index, const CapturedBlock& block) {
+              if (!block.keyFrame) return true;
+              const auto& cluster = state->clusters[index];
+              const auto tick = signedBlockTick(cluster.timestampTick, block.relativeTimestamp);
+              if (!tick || *tick >= 0) return false;
+              early = {0, static_cast<std::uint32_t>(index),
+                       static_cast<std::uint32_t>(block.offset - cluster.dataRange().offset)};
+              return true;
+            }));
+        if (early) state->cues.insert(state->cues.begin(), *early);
+      }
       // A file is as long as its longest track, which may be one that does not
       // play. After a sound that ends first, silence goes on to the end of the
       // picture, so then that has to be known.
@@ -4762,16 +4790,16 @@ MatroskaPrepareOutcome prepareMatroskaLocalFile(
     return {MediaSourceOpenStatus::Cancelled, MediaRefusalClass::Cancelled,
             nullptr, {}};
   }
-  std::shared_ptr<StableFileReader> reader = StableFileReader::open(path);
-  if (reader == nullptr) {
+  OpenedFile opened = openFile(path, cancellation);
+  if (opened.file == nullptr) {
     return {MediaSourceOpenStatus::Failed, MediaRefusalClass::Io, nullptr,
             "could not open the local Matroska file"};
   }
   MatroskaPrepareOutcome outcome =
-      prepareMatroska(reader, path, options, cancellation, rejectedAudio);
+      prepareMatroska(std::move(opened.reader), path, options, cancellation, rejectedAudio);
   if (outcome.asset) {
     const_cast<AssetState*>(outcome.asset->impl_->state.get())->localReader =
-        std::move(reader);
+        std::move(opened.file);
   }
   return outcome;
 }

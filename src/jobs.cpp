@@ -94,11 +94,15 @@ int normalizedExitCode(int status) {
 bool establishProcessGroup(pid_t child, int* error) {
   if (setpgid(child, child) == 0) return true;
 
-  const int setup_error = errno ? errno : 1;
+  int setup_error = errno ? errno : 1;
   // The child can win the setpgid/exec race. EACCES alone is not proof that
   // the numeric group belongs to it, so verify the group before any negative
   // PID signal is allowed.
-  if (setup_error == EACCES && getpgid(child) == child) return true;
+  if (setup_error == EACCES) {
+    const pid_t group = getpgid(child);
+    if (group == child) return true;
+    if (group < 0 && errno == ESRCH) setup_error = ESRCH;
+  }
   if (error) *error = setup_error;
   return false;
 }
@@ -185,7 +189,16 @@ ChildOutcome superviseChildGroup(pid_t child,
     // has become waitable before the parent wins the setpgid race. Preserve
     // its real status without ever signalling an unverified numeric PGID.
     int observation_error = 0;
-    const auto observation = observePosixChild(child, &observation_error);
+    auto observation = observePosixChild(child, &observation_error);
+    // ESRCH for our own child means that it is exiting, which waitid does not
+    // show at once, on a busy Mac not for a while. A kill would not end it any
+    // sooner and would lose its exit code, so only a cancel stops the wait.
+    while (setup_error == ESRCH && observation == ChildObservation::Running) {
+      if (cancellation.requested())
+        return ChildUnisolated{setup_error, reapKilled()};
+      std::this_thread::sleep_for(kSupervisePollInterval);
+      observation = observePosixChild(child, &observation_error);
+    }
     if (observation == ChildObservation::Exited) {
       int status = 0;
       int reap_error = 0;
@@ -476,9 +489,9 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
     }
     int operator()(const ChildTerminated&) const { return 130; }
     int operator()(const ChildUnisolated& unisolated) const {
-      if (!unisolated.status) return unisolated.error;
-      return cancellation.requested() ? 130
-                                      : normalizedExitCode(*unisolated.status);
+      if (cancellation.requested()) return 130;
+      return unisolated.status ? normalizedExitCode(*unisolated.status)
+                               : unisolated.error;
     }
     int operator()(const ChildLost& lost) const { return lost.error; }
   };

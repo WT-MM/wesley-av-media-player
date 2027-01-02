@@ -6,6 +6,7 @@
 #include "fuzz_support.hpp"
 
 #include "media/matroska_demuxer.hpp"
+#include "media/matroska_file.hpp"
 
 #include <memory>
 #include <variant>
@@ -50,7 +51,10 @@ void drive(std::span<const std::uint8_t> bytes, bool requireVideo) {
   MediaSourceOpenOptions options{};
   options.selection.requireVideo = requireVideo;
   options.selection.requireAudio = false;
-  const auto outcome = prepareMatroska(reader, "fuzz.mkv", options);
+  // As a file is opened: only as far as it is whole.
+  const auto part = wholePart(reader, {});
+  WAM_FUZZ_CHECK(part.reader != nullptr && part.reader->size() <= bytes.size());
+  const auto outcome = prepareMatroska(part.reader, "fuzz.mkv", options);
   if (wam::fuzz::verbose()) {
     std::fprintf(stderr, "%s prepare(requireVideo=%d): %s %s\n", "matroska", requireVideo,
                  outcome.status == MediaSourceOpenStatus::Ready ? "ready" : "refused",

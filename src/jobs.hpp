@@ -166,8 +166,9 @@ struct ChildTerminated {
   std::optional<int> status;
 };
 // No verified process group could be established, so the child was never
-// group-signalled. `status` is present when it had already exited and was
-// reaped; otherwise it was killed and `error` says why isolation failed.
+// group-signalled. `status` is present when it exited by itself and was
+// reaped; otherwise it was killed, or still exiting when a cancel came, and
+// `error` says why isolation failed.
 struct ChildUnisolated {
   int error;
   std::optional<int> status;

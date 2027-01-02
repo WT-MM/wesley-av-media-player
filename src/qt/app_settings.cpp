@@ -165,6 +165,7 @@ int AppSettings::atEnd() const { return static_cast<int>(store_.state().at_end);
 
 bool AppSettings::rememberVolume() const { return store_.state().remember_volume; }
 bool AppSettings::rememberSpeed() const { return store_.state().remember_speed; }
+bool AppSettings::rememberRotation() const { return store_.state().remember_rotation; }
 
 void AppSettings::setRememberVolume(bool enabled) {
   if (store_.state().remember_volume == enabled)
@@ -179,6 +180,14 @@ void AppSettings::setRememberSpeed(bool enabled) {
     return;
   store_.state().remember_speed = enabled;
   emit rememberSpeedChanged();
+  emit edited();
+}
+
+void AppSettings::setRememberRotation(bool enabled) {
+  if (store_.state().remember_rotation == enabled)
+    return;
+  store_.state().remember_rotation = enabled;
+  emit rememberRotationChanged();
   emit edited();
 }
 

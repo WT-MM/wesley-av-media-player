@@ -314,6 +314,14 @@ ApplicationWindow {
     title: controller.hasMedia && controller.mediaTitle.length > 0 ? controller.mediaTitle + " — WAM" : "WAM"
     color: "transparent"
 
+    // Inherited by Qt's own controls: the small menus and the dialogs.
+    font: controlText.font
+    AppText {
+        id: controlText
+        visible: false
+        shown: true
+    }
+
     // Native titlebar and window controls remain native. Content paints beneath them.
     // Qt ignores these hints on platforms that do not implement an expanded client area.
     flags: Qt.Window | Qt.WindowTitleHint | Qt.WindowSystemMenuHint | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
@@ -1315,6 +1323,8 @@ ApplicationWindow {
             header: Label {
                 text: errorDialog.title
                 font.bold: true
+                // Bold's own axes, or it takes the window font's (see AppText).
+                font.variableAxes: ({ "wght": 700, "wdth": 100 })
                 padding: 12
                 bottomPadding: 0
                 wrapMode: Text.Wrap
@@ -1603,7 +1613,7 @@ ApplicationWindow {
                 }
             }
 
-            Text {
+            AppText {
                 id: titleLabel
                 objectName: "titleLabel"
                 anchors.centerIn: parent
@@ -1908,7 +1918,7 @@ ApplicationWindow {
 
             // Only while the pointer is over the window or the open action
             // has keyboard focus: at rest the empty player is the mark alone.
-            Text {
+            AppText {
                 objectName: "emptyHint"
                 anchors.horizontalCenter: emptyMark.horizontalCenter
                 anchors.top: emptyMark.bottom
@@ -2169,6 +2179,31 @@ ApplicationWindow {
                 color: visible ? subtitleLayer.captionStyle.background : "transparent"
             }
 
+            // Qt draws a text edge one point wide with the GPU, but one pixel
+            // wide without it: half the width on a Retina display, where the
+            // edge is all that keeps white text readable on a white shot. So
+            // without the GPU the edge is these copies, one point off.
+            Repeater {
+                model: subtitleText.drawsOwnEdge ? subtitleText.edgeOffsets : []
+
+                Text {
+                    required property point modelData
+                    x: subtitleText.x + modelData.x
+                    y: subtitleText.y + modelData.y
+                    width: subtitleText.width
+                    horizontalAlignment: subtitleText.horizontalAlignment
+                    wrapMode: subtitleText.wrapMode
+                    textFormat: subtitleText.textFormat
+                    text: subtitleText.text
+                    font: subtitleText.font
+                    lineHeight: subtitleText.lineHeight
+                    color: subtitleText.styleColor
+                    Accessible.ignored: true
+                }
+            }
+
+            // Not an AppText: the scene graph drew text that has an edge heavier,
+            // which is what macOS's thickening gives too.
             Text {
                 id: subtitleText
                 objectName: "subtitleText"
@@ -2190,7 +2225,7 @@ ApplicationWindow {
                 font.family: subtitleLayer.captionStyle.font !== undefined ? subtitleLayer.captionStyle.font : subtitleFontMetrics.font.family
                 // A soft dark shadow rather than a box: readable over both a
                 // bright and a dark frame without covering the picture.
-                style: {
+                readonly property int edge: {
                     switch (subtitleLayer.captionStyle.edge) {
                     case "none": return Text.Normal;
                     case "raised":
@@ -2199,6 +2234,16 @@ ApplicationWindow {
                     default: return Text.Outline;
                     }
                 }
+                readonly property bool drawsOwnEdge: GraphicsInfo.api === GraphicsInfo.Software
+                readonly property list<point> edgeOffsets: {
+                    switch (edge) {
+                    case Text.Normal: return [];
+                    case Text.Raised: return [Qt.point(0, 1)];
+                    case Text.Sunken: return [Qt.point(0, -1)];
+                    default: return [Qt.point(0, 1), Qt.point(0, -1), Qt.point(1, 0), Qt.point(-1, 0)];
+                    }
+                }
+                style: drawsOwnEdge ? Text.Normal : edge
                 styleColor: "#c0000000"
                 lineHeight: 1.15
                 Accessible.role: Accessible.StaticText
@@ -2306,7 +2351,7 @@ ApplicationWindow {
             onClosed: root.returnFocus(returnItem)
         }
 
-        Text {
+        AppText {
             objectName: "loadingLabel"
             anchors.centerIn: parent
             visible: root.controller.loading && !root.controller.audioTrackSwitching

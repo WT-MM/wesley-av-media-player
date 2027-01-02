@@ -1444,7 +1444,7 @@ NativeAudioOutputProgress NativeAudioOutput::close() noexcept {
 
   const NativeAudioOutputState state = static_cast<NativeAudioOutputState>(
       state_.load(std::memory_order_acquire));
-  if (state == NativeAudioOutputState::Started ||
+  if (unit_running_ || state == NativeAudioOutputState::Started ||
       state == NativeAudioOutputState::Starting ||
       state == NativeAudioOutputState::Stopping) {
     const NativeAudioOutputProgress progress = stop();

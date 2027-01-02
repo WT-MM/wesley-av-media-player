@@ -45,8 +45,8 @@ make('whole-no-durations.mp4', 'empty_moov+default_base_moof+frag_every_frame')
 make('whole-moov-first.mp4', 'frag_keyframe')
 make('whole-implicit-offset.mp4', 'empty_moov+frag_keyframe+omit_tfhd_offset')
 make('whole-encrypted.mp4', 'empty_moov+frag_keyframe+default_base_moof', extra=(
-    '-encryption_scheme', 'cenc-aes-ctr', '-encryption_key', '00112233445566778899aabbccddeeff',
-    '-encryption_kid', '00112233445566778899aabbccddeeff'))
+    '-encryption_scheme', 'cenc-aes-ctr', '-encryption_key', '00' * 16,
+    '-encryption_kid', '00' * 16))
 make('whole-opus.mp4', 'empty_moov+frag_keyframe+default_base_moof', audio=('-c:a', 'libopus', '-strict', '-2'))
 
 # A recording cut inside its last fragment, and one without decode times.

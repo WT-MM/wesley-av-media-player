@@ -349,6 +349,14 @@ int main(int argc, char **argv) {
     expect(wam::qt::PlayerControllerTestAccess::provisionRuntime(controller) &&
                controller.open(next) && nearlyEqual(controller.volume(), 0.42) &&
                controller.muted(), "recalling the incoming gain preserves window mute");
+    settings.setMaximumVolume(4.0);
+    controller.setVolume(3.0);
+    controller.setMuted(true);
+    int clamped = 0;
+    QObject::connect(&controller, &wam::qt::PlayerController::volumeClamped, [&] { ++clamped; });
+    settings.setMaximumVolume(1.5);
+    expect(nearlyEqual(controller.volume(), 1.5) && clamped == 1, "a lower maximum brings the volume down");
+    expect(controller.muted(), "and leaves a muted window muted");
   }
   {
     using Access = wam::qt::PlayerControllerTestAccess;
@@ -414,6 +422,59 @@ int main(int argc, char **argv) {
     expect(endsAfter(15, 20, 18, position) == 0 && position == 15.0, "a loop to the end goes round at the end");
     expect(endsAfter(15, 30, 18, position) == 0 && position == 15.0, "so does one past the end");
     expect(endsAfter(15, 19, 18, position) == 1, "a loop left behind does not hold the end");
+  }
+  {
+    // Every open starts as the file says, the open file's too; with the
+    // preference on, as the file was last turned. It is filed either way, as
+    // the volume and the speed are.
+    using Access = wam::qt::PlayerControllerTestAccess;
+    QTemporaryDir dir;
+    wam::StateStore store(std::filesystem::path(dir.path().toStdString()) / "state.tsv");
+    wam::qt::AppSettings settings(store);
+    const QUrl turned = QUrl::fromLocalFile(dir.filePath("turned.mkv"));
+    const QUrl other = QUrl::fromLocalFile(dir.filePath("other.mkv"));
+    wam::qt::PlayerController controller;
+    controller.bindSettings(settings);
+    REQUIRE(Access::provisionRuntime(controller));
+    QObject::connect(&controller, &wam::qt::PlayerController::fileMemoryChanged, [&] {
+      wam::FileMemory memory = controller.fileMemory();
+      memory.subtitle = wam::FileMemory::Subtitle::Unset; // No engine here puts a subtitle back.
+      settings.rememberFileMemory(controller.source(), memory);
+    });
+    const auto open = [&](const QUrl &file) {
+      expect(controller.open(file), "the fixture opens");
+      Access::setSource(controller, file);
+    };
+    const auto stands = [&](int rotation, bool horizontal, bool vertical) {
+      return controller.videoRotation() == rotation && controller.videoFlipHorizontal() == horizontal &&
+             controller.videoFlipVertical() == vertical;
+    };
+    open(turned);
+    controller.rotateVideo(1);
+    controller.flipVideo(false);
+    expect(settings.fileMemory(turned) && settings.fileMemory(turned)->rotation == 90 &&
+               settings.fileMemory(turned)->flip_vertical, "a turn is filed with the preference off");
+    open(turned);
+    expect(stands(0, false, false), "the same file opened again starts upright");
+    controller.rotateVideo(-1);
+    controller.flipVideo(true);
+    settings.setRememberRotation(true);
+    expect(stands(270, true, false), "switching the preference turns nothing");
+    open(other);
+    expect(stands(0, false, false), "a file never turned starts upright");
+    open(turned);
+    expect(stands(270, true, false), "with the preference on the turn comes back");
+    open(turned);
+    expect(stands(270, true, false), "also when the same file is opened again");
+    controller.resetVideoTransform();
+    open(other);
+    open(turned);
+    expect(stands(0, false, false), "turned back upright is remembered too");
+    controller.rotateVideo(2);
+    settings.setRememberRotation(false);
+    open(other);
+    open(turned);
+    expect(stands(0, false, false), "with the preference off again it stays away");
   }
   {
     // The loop is kept with the file.

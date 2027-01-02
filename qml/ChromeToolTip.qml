@@ -72,7 +72,7 @@ ToolTip {
         color: "#d51b1b1e"
     }
 
-    contentItem: Text {
+    contentItem: AppText {
         text: control.text
         color: "#e6ffffff"
         font.pixelSize: 11

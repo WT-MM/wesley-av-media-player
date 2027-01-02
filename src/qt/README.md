@@ -4,8 +4,9 @@ This bridge keeps the interface and media engine deliberately separate:
 
 - `PlayerController` is the QML-facing playback model. Normal libmpv client
   calls and property/event delivery happen on the GUI thread.
-- `MpvVideoItem` inserts a `QSGRenderNode` into Qt Quick's render thread. It
-  uses libmpv's current render API (`mpv/render.h` + `mpv/render_gl.h`), not the
+- `MpvVideoItem` inserts a `QSGRenderNode` into Qt Quick's render thread, or on
+  macOS gives mpv a layer beneath Qt's view (`macos/mpv_surface.hpp`). It uses
+  libmpv's current render API (`mpv/render.h` + `mpv/render_gl.h`), not the
   removed `opengl-cb` API.
 - `PlayerCore` is a private shared-lifetime boundary. It prevents the mpv core
   from being destroyed while the scene graph still owns a render node.
@@ -25,7 +26,7 @@ src/qt/mpv_video_item.cpp
 ```
 
 Before constructing the first `QQuickWindow`, select the OpenGL scene-graph
-backend and register the item:
+backend (not on macOS, where any backend will do) and register the item:
 
 ```cpp
 QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
