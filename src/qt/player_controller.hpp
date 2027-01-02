@@ -1178,7 +1178,8 @@ private:
   struct AudioTrackEntry {
     QString label;
     std::uint64_t number = 0;
-    std::string stream;     // AudioTrackInfo::stream
+    std::string stream;     // AudioTrackInfo's, as is the program
+    int program = 0;
     std::int64_t aid = 0;   // mpv's own number while it plays, else 0.
     QString language;       // captionLanguageFromTag
     bool operator==(const AudioTrackEntry &) const = default;

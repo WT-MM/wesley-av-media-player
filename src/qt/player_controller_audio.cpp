@@ -139,7 +139,7 @@ void PlayerController::refreshAudioTracks() {
     if (tracks.empty() && playing)
       for (const auto &track : descriptor->tracks)
         if (track.id == *playing && track.audio)
-          tracks.push_back({track.id, "a:0", track.language, track.label, descriptorCodec(track.codec),
+          tracks.push_back({track.id, "a:0", 0, track.language, track.label, descriptorCodec(track.codec),
                             static_cast<unsigned>(track.audio->channels), false});
   } else if (engineReady() && !loading() && !mpv_.opening()) {
     // While loading, mpv may still hold the file being replaced.
@@ -151,7 +151,7 @@ void PlayerController::refreshAudioTracks() {
         active = static_cast<int>(tracks.size());
       tracks.push_back({track.number,
                         track.index ? std::to_string(*track.index) : "a:" + std::to_string(tracks.size()),
-                        track.language.toStdString(), track.title.toStdString(),
+                        0, track.language.toStdString(), track.title.toStdString(),
                         track.codec.toStdString(), track.channels, track.defaultFlag});
       aids.push_back(track.id);
     }
@@ -229,7 +229,7 @@ void PlayerController::refreshAudioTracks() {
     const QString language = QString::fromStdString(track.language);
     next.push_back({audioTrackLabel(static_cast<int>(i), language, QString::fromStdString(track.title),
                                     QString::fromStdString(track.codec), track.channels),
-                    track.number, track.stream, native ? 0 : aids[i], captionLanguageFromTag(language)});
+                    track.number, track.stream, track.program, native ? 0 : aids[i], captionLanguageFromTag(language)});
   }
   if (next != audio_tracks_) {
     audio_tracks_ = std::move(next);

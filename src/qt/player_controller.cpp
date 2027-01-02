@@ -418,7 +418,11 @@ bool PlayerController::beginRoutedFallbackOpen(
     routed.audio_ordinal = opening->audio_switch->index;
   } else if (source == source_ && !initial_audio_choice_) {
     routed.audio_ordinal = active_audio_track_;
-    handed_over_audio_ = AudioSwitch{active_audio_track_, audioTrackNumber(active_audio_track_)};
+  }
+  handed_over_audio_.reset();
+  if (const auto at = static_cast<std::size_t>(routed.audio_ordinal); at < audio_tracks_.size()) {
+    handed_over_audio_ = AudioSwitch{routed.audio_ordinal, audio_tracks_[at].number};
+    routed.program = audio_tracks_[at].program;
   }
   reattachSubtitlesToMpv();
   mpv_.beginRoutedOpen(source, routed);
