@@ -67,18 +67,20 @@ bool readFlag(mpv_handle *handle, const char *name) {
 
 // mpv, paused on a slow file. Selecting a subtitle track waits 50 ms for its
 // line, which can be read some time after that; nothing reports that it can.
-// Or mpv misses the track: it answers at once, and never has the line.
+// Or mpv misses the track: it answers at once (not when the Mac is busy), and
+// never has the line.
 struct SlowSubtitleMpv {
   static inline std::chrono::steady_clock::time_point selected;
   static inline int selections = 0;
   static inline int asked = 0;
   static inline bool line = true;
   static inline int misses = 0;
+  static inline bool busy = false;
 
   static int setProperty(mpv_handle *handle, const char *name, mpv_format format, void *data) {
     if (std::string_view(name) == "sid") {
       selected = std::chrono::steady_clock::now();
-      if (++selections > misses)
+      if (++selections > misses || busy)
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     return mpv_set_property(handle, name, format, data);
@@ -582,6 +584,17 @@ int main(int argc, char **argv) {
     expect(processEventsUntil([&] { return !controller.subtitleText().isEmpty(); }, std::chrono::seconds(4)) &&
                Mpv::selections == 3,
            "and is then left alone until its line is there");
+    // A miss that took as long as a read does looks like one: not for good.
+    Mpv::misses = 1;
+    Mpv::busy = true;
+    select();
+    expect(processEventsUntil([&] { return Mpv::selections == 2 && controller.subtitleText().isEmpty(); },
+                              std::chrono::seconds(6)),
+           "a track that seems to be read but has no line for three seconds is selected again");
+    expect(processEventsUntil([&] { return !controller.subtitleText().isEmpty(); }, std::chrono::seconds(4)) &&
+               Mpv::selections == 2,
+           "once, and its line is shown");
+    Mpv::busy = false;
     Mpv::misses = 0;
 
     Mpv::line = false;
