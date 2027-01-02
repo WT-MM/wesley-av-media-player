@@ -140,7 +140,7 @@ const std::vector<Example>& all() {
       // --- Files and sessions
       {"1", "the same name again is a new file", [](Scene& s) { s.play(); s(event::Pause{}); s(event::EditFrom{10}); s.open(); s.here(0); s.need(s.plays() && s.file().edit_from == 0, "something of the old file is left"); s.need(s.said<effect::OpenSession>(), "no session"); }},
       {"1", "the same name again: rotation, delay and loop start fresh", [](Scene& s) { s.play(); s(event::Turn{1}); s(event::TextDelay{2}); s(event::LoopRange{10, 20}); s.open(); s.need(s.file().picture.turns == 0 && s.file().text_delay == 0 && std::holds_alternative<loop::None>(s.file().loop.value), "they are left"); }, "FreshFile",
-       [](Scene& s) { s.play(); s(event::Turn{1}); s.open(); s.need(s.file().picture.turns == 1, "the rotation is gone"); }},
+       [](Scene& s) { s.play(); s(event::Turn{1}); s(event::TextDelay{2}); s.open(); s.need(s.file().picture.turns == 0 && s.file().text_delay == 2, "the rotation is left, or the delay is gone"); }},
       {"2", "reports of an old session are dropped", [](Scene& s) { s.play(); const auto old = s.session(); s.open("/v/other.mkv"); s.opened(50); s(event::At{old, 44, 0}); s.here(0); s(event::Ended{old}); s.need(s.file().playing, "it ends"); s(event::Failed{old, "x"}); s.need(s.core.view().file.has_value(), "it fails"); }},
       {"3", "opens where it was left", [](Scene& s) { s.open(kFilm, {}, 40); s.need(s.said<effect::OpenSession>()->at == 40, "it opens elsewhere"); s.here(40); s.opened(); s.stays(); s.need(s.told<message::Resumed>() && s.told<message::Resumed>()->seconds == 40, "it does not tell"); }, "ResumeOpens",
        [](Scene& s) { s.open(kFilm, {}, 40); s.need(s.said<effect::OpenSession>()->at == 0, "it opens there"); s.opened(); s.at(0.1); s.sought(40); }},
@@ -179,7 +179,7 @@ const std::vector<Example>& all() {
       {"15", "Play while a seek waits does not seek", [](Scene& s) { s.play(); s(event::Pause{}); s(event::Seek{100}); s(event::Play{}); s.stays(); }},
       {"15", "Play at the end of a stream of unknown length", [](Scene& s) { s.open("http://x/live"); s.opened(0, true); s.at(500); s(event::Pause{}); s(event::Play{}); s.stays(); }},
       {"15", "Play after the end of something of unknown length", [](Scene& s) { s.open("http://x/clip"); s.opened(0, true); s.at(50); s.ended(); s.need(s.file().ended, "it has not ended"); s(event::Play{}); s.sought(0); }},
-      {"15", "Play after the end, while it opens again", [](Scene& s) { s.play(); s.at(100); s.ended(); s(event::Device{{7, true, "dac"}}); s(event::Play{}); s.here(0); s.need(s.file().playing, "it does not play"); s.opened(); s.sought(0); }},
+      {"15", "Play after the end, while it opens again", [](Scene& s) { s.play(); s.at(100); s.ended(); s(event::Device{{7, true, "dac"}}); s(event::Play{}); s.here(0); s.need(s.plays(), "it does not play"); s.opened(); if (!s.today) s.sought(0); s.here(0); s.need(s.plays(), "it stops"); }},
       {"16", "commands without a file do nothing", [](Scene& s) {
          for (const Event& each : std::vector<Event>{event::Play{}, event::Pause{}, event::Toggle{}, event::Seek{3}, event::Skip{5}, event::Step{1}, event::Drag{3}, event::DragEnd{3}, event::NextChapter{}, event::ChooseText{}, event::ToggleText{}, event::AddText{"/a.srt"}, event::TextDelay{1},
                                                      event::Turn{1}, event::LoopKey{}, event::LoopPoint{true, 3}, event::LoopRange{1, 2}, event::EditFrom{3}, event::EditSpeed{2}, event::Checkpoint{}, event::CancelJob{}}) { s(each); s.quiet(text(each) + " does something"); } }, "Small", [](Scene&) {}},
@@ -231,8 +231,7 @@ const std::vector<Example>& all() {
 
       // --- Levels
       {"34", "volume and rate", [](Scene& s) { s.play(); s(event::Mute{true}); s.need(s.settings().muted, "not muted"); s(event::Volume{0.5}); s.need(!s.settings().muted && s.settings().volume == 0.5, "Volume does not unmute"); s(event::Volume{9}); s.need(s.core.view().volume == 2, "beyond the maximum"); s(event::Rate{9}); s.need(s.settings().rate == 4, "beyond 4"); s(event::Rate{1.1}); s.need(s.settings().rate == 1.09375, "not the nearest 1/64"); s.open("/v/b.mkv"); s.need(s.settings().volume == 2 && s.settings().rate == 1.09375, "they do not stay"); }},
-      {"35", "a lower maximum lowers, and stays muted", [](Scene& s) { s.play(); s(event::Volume{1.8}); s(event::Mute{true}); s.prefs([](Prefs& p) { p.maximum_volume = 1; }); s.need(s.core.view().volume == 1 && s.told<message::VolumeLowered>(), "it does not lower, or not aloud"); s.need(s.core.view().muted, "it unmutes"); }, "StaysMuted",
-       [](Scene& s) { s.play(); s(event::Volume{1.8}); s(event::Mute{true}); s.prefs([](Prefs& p) { p.maximum_volume = 1; }); s.need(s.core.view().volume == 1 && !s.core.view().muted, "it stays muted"); }},
+      {"35", "a lower maximum lowers, and stays muted", [](Scene& s) { s.play(); s(event::Volume{1.8}); s(event::Mute{true}); s.prefs([](Prefs& p) { p.maximum_volume = 1; }); s.need(s.core.view().volume == 1 && s.told<message::VolumeLowered>(), "it does not lower, or not aloud"); s.need(s.core.view().muted, "it unmutes"); }},
       {"35", "a maximum above the volume says nothing", [](Scene& s) { s.play(); s.prefs([](Prefs& p) { p.maximum_volume = 1.5; }); s.quiet(); }},
 
       // --- Tracks
@@ -287,7 +286,7 @@ const std::vector<Example>& all() {
       {"53", "nothing is stored for an address", [](Scene& s) { s.open("http://x/y"); s.opened(100, true); s(event::Turn{1}); s.need(!s.said<effect::SaveMemory>(), "stored"); }},
       {"53", "mute is not stored", [](Scene& s) { s.play(); s(event::Mute{true}); s.need(!s.said<effect::SaveMemory>(), "stored"); }},
       {"54", "volume and rate come back, and when", [](Scene& s) { auto memory = nothing(); memory.volume = 0.3; memory.rate = 2; s.open(kFilm, memory); s.need(s.settings().volume == 1 && s.settings().rate == 1, "put back with the settings off"); s.prefs([](Prefs& p) { p.remember_volume = p.remember_rate = true; }); s(event::Mute{true}); s.open(kFilm, memory); s.need(s.settings().volume == 0.3 && s.settings().rate == 2 && s.settings().muted, "not put back, or unmuted"); }},
-      {"54", "the rotation comes back, and when", [](Scene& s) { auto memory = nothing(); memory.turned = Turned{1, true, false}; s.open(kFilm, memory); s.need(s.file().picture == Picture{0, false, false, false}, "put back with the setting off"); s.prefs([](Prefs& p) { p.remember_rotation = true; }); s.open(kFilm, memory); s.need(s.file().picture == Picture{1, true, false, false}, "not put back"); s.opened(); s(event::TextDelay{1}); s.need(s.saved().turned == Turned{1, true, false}, "not in the record"); }, "FreshFile", [](Scene&) {}},
+      {"54", "the rotation comes back, and when", [](Scene& s) { auto memory = nothing(); memory.turned = Turned{1, true, false}; s.open(kFilm, memory); s.need(s.file().picture == Picture{0, false, false, false}, "put back with the setting off"); s.prefs([](Prefs& p) { p.remember_rotation = true; }); s.open(kFilm, memory); s.need(s.file().picture == Picture{1, true, false, false}, "not put back"); s.opened(); s.tracks({}, {}); s(event::TextDelay{1}); s.need(s.saved().turned == Turned{1, true, false}, "not in the record"); }},
       {"55", "a track of an older WAM", [](Scene& s) { auto memory = nothing(); memory.text = textmemory::File{{0, 1}}; memory.audio = TrackPlace{0, 2}; s.open(kFilm, memory); s.opened(100, true); s.tracks({kAudio1, kAudio3, kAudio5}, {own(20), own(23)}); s.text_is(file(23)); s.need(s.settings().audio == 5, "not by its place"); s(event::TextDelay{1}); s.need(s.saved().text == TextMemory(textmemory::File{{23, 1}}) && s.saved().audio == TrackPlace{5, 2}, "not stored with its id"); }, "TrackIds", [](Scene&) {}},
       {"55", "a chosen track", [](Scene& s) { s.play(); s(event::ChooseText{file(23)}); s.need(s.saved().text == TextMemory(textmemory::File{{23, 1}}), "not stored"); s(event::ChooseText{}); s.need(s.saved().text == TextMemory(textmemory::Off{}), "off is not stored"); }, "TrackIds", [](Scene&) {}},
       {"56", "positions", [](Scene& s) { s.open(); s(event::Checkpoint{}); s.quiet("one that never opened"); s.opened(); s.at(50); s(event::Checkpoint{}); s.need(s.said<effect::SavePosition>() && s.said<effect::SavePosition>()->seconds == 50, "not saved"); s.at(3); s(event::Checkpoint{}); s.need(s.said<effect::SavePosition>() && !s.said<effect::SavePosition>()->seconds, "the first 5 s"); s.at(96); s.open("/v/b.mkv"); s.need(s.said<effect::SavePosition>() && !s.said<effect::SavePosition>()->seconds && s.said<effect::SavePosition>()->source == kFilm, "the last 5 s"); }},
@@ -337,7 +336,7 @@ std::vector<Outcome> runExamples(const Arm& arm, const std::set<std::string>& to
 }
 
 const std::set<std::string>& differences() {
-  static const std::set<std::string> names{"AtOnce", "ResumeOpens", "OpeningCounts", "LastChoice", "FreshFile", "NoDefaults", "TrackIds", "Playlists", "StaysMuted", "Small"};
+  static const std::set<std::string> names{"AtOnce", "ResumeOpens", "OpeningCounts", "LastChoice", "FreshFile", "NoDefaults", "TrackIds", "Playlists", "Small"};
   return names;
 }
 

@@ -331,6 +331,8 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 ## What may differ from today's controller
 
 Decided by the owner on 2027-01-01. The harness judges today's code with these names.
+Two more are in today's code by now (integ/next 1aab2b96): a file opens upright unless
+its rotation is to be remembered, and lowering the maximum volume leaves it muted.
 
 | Name | Today | Here |
 |---|---|---|
@@ -338,11 +340,10 @@ Decided by the owner on 2027-01-01. The harness judges today's code with these n
 | ResumeOpens | opens, plays, then seeks | rule 3 |
 | OpeningCounts | a seek or drag during an opening is lost | rule 5 |
 | LastChoice | a second audio choice during a switch is ignored | 43d |
-| FreshFile | the same file opened again keeps rotation, flips, delays and loop as they are | rules 1, 54 |
+| FreshFile | the same file opened again keeps delays and loop as they are | rule 1 |
 | NoDefaults | an automatic track, or none, is stored as a choice | rule 53 |
 | TrackIds | tracks are known by their place | rule 55 |
 | Playlists | the end of each entry is the end of the file | E9 |
-| StaysMuted | lowering the maximum volume unmutes | rule 35 |
 | Small | see below | the rules |
 
 Small ones, which nobody had to decide. Today: a file that is opened again at its end
