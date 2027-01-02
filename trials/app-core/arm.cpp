@@ -106,6 +106,7 @@ const Effects& Core::send(const Event& event) {
 // What the world knows from listening: sessions, answers that are due, drags.
 void Core::note(const Event& event, const View& before) {
   const auto ours = [&](std::uint64_t session) { return told_ && told_->session == session; };
+  const auto within = [&](double at) { return std::clamp(at, 0.0, told_->facts.duration > 0 ? told_->facts.duration : std::max(at, 0.0)); };
   std::visit([&]<class E>(const E& each) {
     if constexpr (std::is_same_v<E, event::Opened>) {
       if (!ours(each.session)) return;
@@ -123,7 +124,7 @@ void Core::note(const Event& event, const View& before) {
     } else if constexpr (std::is_same_v<E, event::SeekDone> || std::is_same_v<E, event::SeekFailed>) {
       if (ours(each.session)) {
         if constexpr (std::is_same_v<E, event::SeekDone>) told_->at_end = told_->end_due = false;
-        if constexpr (requires { each.seconds; }) if (std::isfinite(each.seconds)) heard_ = std::max(each.seconds, 0.0);
+        if constexpr (requires { each.seconds; }) if (std::isfinite(each.seconds)) heard_ = within(each.seconds);
         if (each.seek != 0 && told_->seek == each.seek) {
           told_->seek = 0;
           owed_.reset();
@@ -131,7 +132,7 @@ void Core::note(const Event& event, const View& before) {
         }
       }
     } else if constexpr (std::is_same_v<E, event::At>) {
-      if (ours(each.session) && told_->opened && std::isfinite(each.seconds)) heard_ = std::max(each.seconds, 0.0), told_->at_end = told_->end_due = false;
+      if (ours(each.session) && told_->opened && std::isfinite(each.seconds)) heard_ = within(each.seconds), told_->at_end = told_->end_due = false;
     } else if constexpr (std::is_same_v<E, event::Ended>) {
       if (ours(each.session) && told_->opened) {
         told_->at_end = true;
