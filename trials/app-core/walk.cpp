@@ -63,8 +63,13 @@ struct Run {
   std::string wrong{};
   std::string awaited{};  // what the last OpenEntry asked for
 
-  Run(const Arm& which, const Walk& what, Tape* to)
-      : arm(which), walk(what), core(which), world(what.seed), tape(to) { world.kind = what.kind; }
+  bool at_rest;  // today's controller, judged at rest only
+
+  Run(const Arm& which, const Walk& what, Tape* to, bool resting)
+      : arm(which), walk(what), core(which, !resting), world(what.seed), tape(to), at_rest(resting) {
+    world.kind = what.kind || resting;
+    world.native_only = resting;
+  }
 
   void need(bool right, const std::string& rule) { if (!right && wrong.empty()) wrong = rule; }
 
@@ -75,8 +80,12 @@ struct Run {
     if (tape) tape->push_back({event, core.said()});
     if (!core.broken.empty()) return;
     follow(event, before);
+    if (at_rest) wrong.clear();
     world.take(core.said());
-    if (const auto* next = core.said<effect::OpenEntry>()) awaited = next->name;
+    if (const auto* next = core.said<effect::OpenEntry>()) {
+      awaited = next->name;
+      if (at_rest) send(*world.answer(0));  // today's queue opens by itself, in the same breath
+    }
   }
 
   // Brings the plain variables along, and compares.
@@ -230,6 +239,7 @@ struct Run {
     const View& now = core.view();
     need(now.file.has_value() == world.now.has_value(), "1, 11: the engine plays, and no file is shown, or the other way round");
     if (!now.file || !wrong.empty() || !world.now->up) return;
+    const double close = at_rest ? 0.02 : 1e-9;  // today goes by 1/64 s
     const Shown& file = *now.file;
     const World::Session& engine = *world.now;
     need(file.phase == Phase::Ready, "5: still opening at rest");
@@ -237,8 +247,8 @@ struct Run {
     need(engine.settings == core.told()->settings, "the harness lost track");
     need(engine.device == person.device, "6: plays on a device that was not chosen last");
     if (!core.dragging()) {
-      need(std::abs(file.position - engine.position) < 1e-9, "20: here is not where the engine is, at rest");
-      need(engine.settings.paused == !(file.playing || file.ended) || file.ended, "13: playing and the engine disagree, at rest");
+      need(std::abs(file.position - engine.position) < close, "20: here is not where the engine is, at rest\n    shown " + std::to_string(file.position) + ", the engine at " + std::to_string(engine.position));
+      need(engine.settings.paused == !(file.playing || file.ended) || file.ended, std::string("13: playing and the engine disagree, at rest\n    shown ") + (file.playing ? "playing" : "paused") + (file.ended ? ", ended" : "") + "; the engine " + (engine.settings.paused ? "is paused" : "plays"));
     }
     need(file.audio == engine.facts.audio, "43c: shows another audio track than plays");
     if (person.audio && engine.facts.audio && std::any_of(file.audio_tracks.begin(), file.audio_tracks.end(), [&](const AudioTrack& each) { return each.id == person.audio_id; }))
@@ -272,7 +282,8 @@ void Run::perform(const Act& act) {
     case 19: case 20: return send(event::Toggle{});
     case 21: case 22: return send(event::Seek{x});
     case 23: return send(event::Skip{a % 2 == 0 ? 5.0 : -5.0});
-    case 24: return send(event::Step{a % 2 == 0 ? 1 : -1});
+    case 24: if (at_rest && core.dragging()) return;  // today the drag stays on
+      return send(event::Step{a % 2 == 0 ? 1 : -1});
     case 25: case 26: case 27: return send(event::Drag{x});
     case 28: return send(event::DragEnd{a % 5 == 0 ? std::nullopt : std::optional(x)});
     case 29: return send(a % 3 == 0 ? Event(event::NextChapter{}) : a % 3 == 1 ? Event(event::PreviousChapter{}) : Event(event::GoChapter{static_cast<std::uint32_t>(a % 9)}));
@@ -336,7 +347,7 @@ void Run::perform(const Act& act) {
       return send(event::Prefs{prefs});
     }
     case 72: return send(event::AtEndChosen{static_cast<AtEnd>(a % 3)});
-    case 73: case 74: return send(event::Device{{static_cast<std::uint32_t>(a % 3), a % 2 == 0, a % 3 == 0 ? "auto" : "dac"}});
+    case 73: case 74: return send(event::Device{a % 3 == 0 ? Device{static_cast<std::uint32_t>(a / 3 % 2), false, "auto"} : Device{static_cast<std::uint32_t>(a % 3), true, "dac"}});
     case 75: if (file && file->text) send(event::TextUnreadable{*file->text}); return;
     case 76: {
       // Answers that nobody asked for, and numbers that are none.
@@ -353,8 +364,8 @@ void Run::perform(const Act& act) {
   }
 }
 
-std::string outcome(const Arm& arm, const Walk& walk, Tape* tape) {
-  Run run(arm, walk, tape);
+std::string outcome(const Arm& arm, const Walk& walk, Tape* tape, bool at_rest) {
+  Run run(arm, walk, tape, at_rest);
   for (const Act& act : walk.acts) {
     run.perform(act);
     if (!run.core.broken.empty()) return run.core.broken;
@@ -377,16 +388,17 @@ Walk walkFor(std::uint64_t seed, std::size_t length) {
   return walk;
 }
 
-std::string run(const Arm& arm, const Walk& walk, Tape* tape) { return outcome(arm, walk, tape); }
+std::string run(const Arm& arm, const Walk& walk, Tape* tape) { return outcome(arm, walk, tape, false); }
+std::string runAtRest(const Arm& arm, Walk walk, Tape* tape) { return outcome(arm, walk, tape, true); }
 
-Walk shorter(const Arm& arm, Walk walk) {
-  const std::string wanted = rule(outcome(arm, walk, nullptr));
+Walk shorter(const Arm& arm, Walk walk, bool at_rest) {
+  const std::string wanted = rule(outcome(arm, walk, nullptr, at_rest));
   for (std::size_t chunk = std::max<std::size_t>(1, walk.acts.size() / 2); chunk != 0; chunk = chunk == 1 ? 0 : (chunk + 1) / 2)
     for (std::size_t at = 0; at < walk.acts.size();) {
       Walk less = walk;
       const auto first = less.acts.begin() + static_cast<std::ptrdiff_t>(at);
       less.acts.erase(first, first + static_cast<std::ptrdiff_t>(std::min(chunk, less.acts.size() - at)));
-      if (rule(outcome(arm, less, nullptr)) == wanted) walk = std::move(less); else at += chunk;
+      if (rule(outcome(arm, less, nullptr, at_rest)) == wanted) walk = std::move(less); else at += chunk;
     }
   return walk;
 }

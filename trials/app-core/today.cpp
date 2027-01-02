@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QtQml>
 #include <QtQuick>
@@ -39,6 +40,7 @@
 #define private public  // NOLINT: an adapter for a trial, and nothing of the app may change for it
 #define protected public  // NOLINT
 #include "qt/app_settings.hpp"
+#include "qt/chapter_list.hpp"
 #include "qt/play_queue_controller.hpp"
 #include "qt/player_controller.hpp"
 #undef private
@@ -72,6 +74,7 @@ class Engine final : public NativeEngine {
   std::uint64_t opens{0};
   double opened_at{0};
   bool paused{true}, muted{false}, pitch{true}, stepping{false}, stopped{false};
+  bool up{false}, ready{false};  // opened, and it has reported so
   double gain{1}, rate{1};
   std::optional<std::uint64_t> audio;
   OutputDevice device;
@@ -81,18 +84,22 @@ class Engine final : public NativeEngine {
   bool open(const QUrl& url, double at, bool start_paused, std::optional<std::uint64_t> preferred) override {
     ++opens, source = url, opened_at = at, paused = start_paused, audio = preferred, device = player_.nativeOutput();
     descriptor.reset(), seek.reset(), preview.reset();
+    up = true, ready = false;
     return true;
   }
-  bool stop() override { return stopped = true; }
-  PauseDisposition setPaused(bool value) override { return paused = value, PauseDisposition::NativeHandled; }
-  PreviewHandoffDisposition preparePreviewHandoff() override { return PreviewHandoffDisposition::NativeHandled; }
-  PreviewDisposition previewFrame(double target, std::uint64_t gesture, std::uint64_t request) override { return preview = {gesture, request, target, false}, PreviewDisposition::NativeHandled; }
-  SeekDisposition commitSeek(double target, std::uint64_t gesture, std::uint64_t request, bool then_paused) override { return paused = then_paused, seek = {gesture, request, target, stepping}, SeekDisposition::NativeHandled; }
+  bool stop() override { return up = ready = false, stopped = true; }
+  PauseDisposition setPaused(bool value) override { return up ? (paused = value, PauseDisposition::NativeHandled) : PauseDisposition::NotOwned; }
+  PreviewHandoffDisposition preparePreviewHandoff() override { return ready ? PreviewHandoffDisposition::Prepared : PreviewHandoffDisposition::Deferred; }
+  PreviewDisposition previewFrame(double target, std::uint64_t gesture, std::uint64_t request) override { return ready ? (preview = {gesture, request, target, false}, PreviewDisposition::Accepted) : PreviewDisposition::NotOwned; }
+  SeekDisposition commitSeek(double target, std::uint64_t gesture, std::uint64_t request, bool then_paused) override {
+    if (!ready) return SeekDisposition::NotOwned;  // the router, before a file is prepared
+    return paused = then_paused, seek = {gesture, request, target, stepping}, SeekDisposition::NativeHandled;
+  }
   bool setGain(float value) override { return gain = value, true; }
   bool setMuted(bool value) override { return muted = value, true; }
   bool setRate(double value) override { return rate = value, true; }
   bool setPreservePitch(bool value) override { return pitch = value, true; }
-  bool nativeOwnsTransport() const noexcept override { return true; }
+  bool nativeOwnsTransport() const noexcept override { return up; }
   bool needsFallbackRenderContext() const noexcept override { return false; }
   bool acceptsFallbackPlaybackEvents() const noexcept override { return false; }
   QString playbackFailureText(const QString& text) const override { return text; }
@@ -137,13 +144,22 @@ class Today {
     QObject::connect(&player_, &PlayerController::lastErrorChanged, [this] {
       if (!player_.lastError().isEmpty()) tell(message::OpenFailed{name(QUrl::fromLocalFile(failing_)), player_.lastError().toStdString()});
     });
+    QObject::connect(&player_, &PlayerController::lastNoticeChanged, [this] {
+      const QString& notice = player_.lastNotice();
+      if (notice.startsWith("Could not switch")) tell(message::AudioRefused{chosen_});
+      if (notice.startsWith("This file has no subtitles")) tell(message::Refused{why::NoText{}});
+      if (notice.contains("folder")) tell(message::Refused{why::Busy{}});
+    });
+    QObject::connect(&player_, &PlayerController::activeAudioTrackChanged, [this] {
+      const int active = player_.activeAudioTrack();
+      if (chosen_ != 0 && active >= 0 && player_.audioTrackNativeId(active) == chosen_ && !player_.audioTrackSwitching()) tell(message::AudioNow{std::exchange(chosen_, 0)});
+    });
     settle();
     said_.clear();
   }
 
   Effects send(const Event& event) {
     said_.clear();
-    acknowledge();
     std::visit([&](const auto& each) { on(each); }, event.value);
     settle();
     return std::move(said_);
@@ -190,7 +206,8 @@ class Today {
     file.edit_pitch = player_.exportPreservePitch();
     file.crop = {player_.cropX(), player_.cropY(), player_.cropWidth(), player_.cropHeight()};
     file.copies = player_.exportStreamCopies();
-    if (!player_.exportObstacle().isEmpty()) file.obstacle = player_.exportObstacle().contains("4096") ? Why(why::TooLarge{0, 0, 4096}) : Why(why::EmptySelection{});
+    if (!player_.exportObstacle().isEmpty()) file.obstacle = obstacle(player_.exportObstacle());
+    if (player_.duration() > 0 && player_.trimOut() <= player_.trimIn() + 0.001) file.obstacle = why::EmptySelection{};
     file.caption_language = player_.captionLanguage().toStdString();
     return view;
   }
@@ -198,6 +215,12 @@ class Today {
  private:
   // ---- Names, tracks and memories
 
+  // "This picture is 7680 × 4320, and the H.264 encoder takes at most 4096 ..."
+  static Why obstacle(const QString& sentence) {
+    static const QRegularExpression pattern("(\\d+) × (\\d+).*at most (\\d+)");
+    const auto match = pattern.match(sentence);
+    return why::TooLarge{match.captured(1).toUInt(), match.captured(2).toUInt(), match.captured(3).toUInt()};
+  }
   QString path(const std::string& name) const { return folder_.path() + QString::fromStdString(name); }
   QUrl url(const std::string& name) const { return name.starts_with('/') ? QUrl::fromLocalFile(path(name)) : QUrl(QString::fromStdString(name)); }
   std::string name(const std::string& path) const {
@@ -265,7 +288,8 @@ class Today {
 
   void tell(Message message) { said_.push_back(effect::Tell{std::move(message)}); }
 
-  // The engine confirms play and pause some time later: at the next event.
+  // The engine confirms play and pause some time later; here at once, so the
+  // difference AtOnce does not show in every scene.
   void acknowledge() {
     if (!opened_ || player_.loading() || player_.nativeSeekInFlight() || engine_->paused == acknowledged_) return;
     acknowledged_ = engine_->paused;
@@ -280,12 +304,18 @@ class Today {
     player_.audio_list_->read_.cancel();
     queue_.sibling_read_.cancel();
     queue_.folder_read_.cancel();
-    for (int i = 0; i != 4; ++i) app_.sendPostedEvents(), app_.processEvents();
+    for (int i = 0; i != 4; ++i) app_.sendPostedEvents(), app_.processEvents(), acknowledge();
+    if (queue_.sibling_pending_ && listing_ != *queue_.queue_.currentEntry()) said_.push_back(effect::ListFolder{name(listing_ = *queue_.queue_.currentEntry()), true});
+    if (!queue_.sibling_pending_) listing_.clear();
+    const std::string folder = queue_.folders_.empty() ? "" : queue_.folders_.front().string();
+    if (folder != adding_ && !folder.empty()) said_.push_back(effect::ListFolder{name(folder), false});
+    adding_ = folder;
     Effects engine;
     if (std::exchange(engine_->stopped, false) && session_ != 0) engine.push_back(effect::StopSession{}), session_ = 0;
     const Settings now = settings();
     if (engine_->opens != opens_) {
       opens_ = engine_->opens;
+      player_.prepareRoutedOpenIntent(engine_->source);  // the owner, after its preflight
       held_ = effect::OpenSession{session_ = ++numbers_, source(name(engine_->source)), engine_->opened_at, now};
       told_ = now;
       if (expected_ != held_->source.name) said_.push_back(effect::OpenEntry{held_->source.name}); else engine.push_back(*std::exchange(held_, std::nullopt));
@@ -340,7 +370,10 @@ class Today {
     resume_ = std::isfinite(e.resume) && e.resume >= 5 ? std::optional(e.resume) : std::nullopt;
     resuming_.reset();
   }
-  void on(const event::Close&) { player_.stop(), player_.updateSource({}), opened_ = false; }
+  void on(const event::Close&) {
+    if (!player_.hasMedia()) return;
+    player_.stop(), player_.finishStopUi(false), opened_ = false;
+  }
   void on(const event::Checkpoint&) {}
   void on(const event::Play&) { player_.play(); }
   void on(const event::Pause&) { player_.pause(); }
@@ -361,7 +394,7 @@ class Today {
   void on(const event::Mute& e) { player_.setMuted(e.on); }
   void on(const event::Rate& e) { player_.setRate(e.to); }
   void on(const event::ChooseAudio& e) {
-    for (std::size_t i = 0; i != player_.audio_tracks_.size(); ++i) if (player_.audio_tracks_[i].nativeId == e.id) return player_.selectAudioTrack(static_cast<int>(i));
+    for (std::size_t i = 0; i != player_.audio_tracks_.size(); ++i) if (player_.audio_tracks_[i].nativeId == e.id) return chosen_ = e.id, player_.selectAudioTrack(static_cast<int>(i));
   }
   void on(const event::ChooseText& e) {
     if (!e.key) return player_.selectSubtitleTrack(-1);
@@ -460,19 +493,20 @@ class Today {
   // ---- Answers
 
   void on(const event::Tracks& e) {
-    if (name(player_.source()) != e.source || !e.known) return;
+    if (name(player_.source()) != e.source) return;  // not known: empty lists, as the readers give then
     auto& audio = *player_.audio_list_;
     audio.tracks_.clear();
     for (const auto& each : e.audio) audio.tracks_.push_back({each.id, tongue(each.rank, each.language), "", "aac", 2, each.default_});
     audio.ready_ = true;
     std::vector<wam::media::chapters::Chapter> chapters;
-    for (const double at : e.chapters) chapters.push_back({at, ""});
+    for (const double at : e.chapters) chapters.push_back({static_cast<std::int64_t>(std::llround(at * 1e9)), ""});
     player_.chapters_->setEngineChapters(std::move(chapters));
     std::vector<SubtitleSources::Source> tracks;
     for (const auto& each : e.text) {
       auto& track = tracks.emplace_back();
       track.language = QString::fromStdString(tongue(each.rank, each.language));
       track.defaultFlag = each.default_;
+      if (each.for_deaf) track.label = QStringLiteral("SDH");
       track.forcedFlag = each.forced;
       track.matroskaTrack = each.key.id;
       track.codec = wam::media::subtitles::TextCodec::SubRip;
@@ -501,6 +535,17 @@ class Today {
     wam::qt::NativeEngineHost& host = player_;
     auto descriptor = std::make_shared<wam::media::MediaSourceDescriptor>();
     descriptor->selectedAudio = e.facts.audio;
+    if (e.facts.audio) {
+      auto& sound = descriptor->tracks.emplace_back();
+      sound.id = *e.facts.audio, sound.kind = wam::media::MediaTrackKind::Audio, sound.audio.emplace();
+    }
+    if (e.facts.stored_width != 0) {
+      auto& picture = descriptor->tracks.emplace_back();
+      picture.id = 1000, picture.video.emplace();
+      picture.video->codedWidth = e.facts.stored_width, picture.video->codedHeight = e.facts.stored_height;
+      picture.video->rotationDegrees = static_cast<decltype(picture.video->rotationDegrees)>(e.facts.turns * 90);
+      descriptor->selectedVideo = picture.id;
+    }
     engine_->descriptor = std::move(descriptor);
     host.updateSource(engine_->source);
     host.updateMediaTitle(QFileInfo(engine_->source.toLocalFile()).fileName());
@@ -509,8 +554,7 @@ class Today {
     host.updateVideoFacts({static_cast<std::int64_t>(e.facts.width), 1}, {static_cast<std::int64_t>(e.facts.height), 1}, e.facts.hdr);
     host.updatePause(true), host.updateIdle(false), host.updateEof(false);
     host.setLastError({});
-    opened_ = true;
-    told_ = settings();
+    opened_ = engine_->ready = true;
     expected_ = name(engine_->source);
     host.updateLoading(false), host.updateIdle(false), host.updateEof(false);
     acknowledged_ = true;
@@ -533,8 +577,9 @@ class Today {
     ready.gesture = {seek_.gesture}, ready.request = {seek_.request}, ready.targetSeconds = seek_.target;
     player_.nativeCommitReady(ready);
     player_.updateIdle(false), player_.updateEof(false);
-    acknowledged_ = engine_->paused;
     player_.updatePosition(e.seconds);
+    acknowledged_ = !engine_->paused;  // it lands paused, goes on, and confirms that
+    acknowledge();
     moved();
   }
   void on(const event::SeekFailed& e) { if (current(e.session) && e.seek == seek_number_) player_.nativeCommitFailed(seek_.gesture, seek_.request); }
@@ -550,14 +595,14 @@ class Today {
     const auto opens = engine_->opens;
     player_.updatePosition(player_.duration());
     player_.updatePause(true), player_.updateIdle(true), player_.updateEof(true);
-    acknowledged_ = true;
+    acknowledged_ = engine_->paused = true;
     for (int i = 0; i != 4; ++i) app_.sendPostedEvents(), app_.processEvents();
     if (engine_->opens != opens) expected_.clear();
   }
   void on(const event::Failed& e) {
     if (!current(e.session)) return;
     session_ = 0;
-    opened_ = false;
+    opened_ = engine_->up = engine_->ready = false;
     player_.failOpen(QString::fromStdString(e.reason));
   }
 
@@ -570,7 +615,7 @@ class Today {
   Engine* engine_;
   Effects said_;
   Settings told_;
-  std::string device_{"auto"}, expected_;
+  std::string device_{"auto"}, expected_, listing_, adding_;
   QString failing_;
   std::optional<effect::OpenSession> held_;
   Engine::Asked seek_{}, preview_{};
@@ -578,6 +623,7 @@ class Today {
   std::optional<double> resume_, resuming_;
   bool opened_{false}, acknowledged_{true}, dragging_{false};
   std::int32_t direction_{1};
+  std::uint64_t chosen_{0};  // the audio track that was asked for
 };
 
 template <class T> std::int64_t give(const T& value, std::uint8_t* into, std::size_t room) {

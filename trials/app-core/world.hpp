@@ -61,6 +61,7 @@ class World {
   std::map<std::string, Memory> memories;
   std::map<std::string, double> positions;
   bool kind{false};  // nothing fails, refuses or stays silent
+  bool native_only{false};
 
  private:
   enum Lane { kEngine, kStale, kDisk, kJobs, kLanes };

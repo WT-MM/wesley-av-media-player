@@ -137,7 +137,7 @@ void World::take(const Effects& effects) {
         now->source = each.source;
         now->settings = each.settings;
         now->device = each.settings.device;
-        const bool native = film(each.source.name).native && !chance(10);
+        const bool native = native_only || (film(each.source.name).native && !chance(10));
         now->facts.engine = native ? Engine::Native : Engine::Mpv;
         now->facts.live = now->facts.delays_audio = now->facts.deinterlaces = now->facts.repeats = !native;
         if (chance(6)) return say(kEngine, event::Failed{each.session, "cannot open"});
@@ -237,14 +237,14 @@ void World::play(double seconds) {
   if (over) now->position = duration;
   say(kEngine, event::At{now->number, now->position, over ? 0 : 0.04});
   if (!over) return;
-  if (now->entry < film(now->source.name).entries) return begin(now->entry + 1, 0);
+  if (!native_only && now->entry < film(now->source.name).entries) return begin(now->entry + 1, 0);
   if (now->facts.repeats && now->settings.repeat) { now->position = 0; return say(kEngine, event::At{now->number, 0, 0.04}); }
   now->ended = true;
   say(kEngine, event::Ended{now->number});
 }
 
 void World::takeOver() {
-  if (!now || !now->up || now->facts.engine == Engine::Mpv) return;
+  if (!now || !now->up || now->facts.engine == Engine::Mpv || native_only) return;
   now->facts.engine = Engine::Mpv;
   now->device = now->settings.device;
   now->facts.live = now->facts.delays_audio = now->facts.deinterlaces = now->facts.repeats = true;

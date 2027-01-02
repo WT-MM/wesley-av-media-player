@@ -1,9 +1,10 @@
-// check <core.dylib> [walks=20000] [length=60] [seed=1] [today=<names>|all]
+// check <core.dylib> [walks=<number>] [length=60] [seed=1] [today=<names>|all]
 //       [like=<other.dylib>] [tape=<file>]... [keep=<folder>]
 // The scenes of examples.cpp, then walks. A walk that fails is made shorter and
 // printed as a tape. `like`: on every walk the other core has to answer the
 // same. `tape`: plays a recording and lists where the answers part. `today`:
-// judge scenes as today's controller is known to differ, and do no walks.
+// judge scenes as today's controller is known to differ, and walks only at
+// rest.
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -20,15 +21,16 @@ namespace {
 
 int examples(const Arm& arm, const std::set<std::string>& today) {
   int wrong = 0;
-  std::size_t as_today = 0;
+  std::size_t as_today = 0, skipped = 0;
   const auto outcomes = runExamples(arm, today);
   for (const Outcome& each : outcomes) {
     as_today += each.difference.empty() ? 0 : 1;
+    skipped += each.skipped ? 1 : 0;
     if (each.wrong.empty()) continue;
     ++wrong;
     std::printf("rule %s, %s%s%s\n  %s\n", each.rule.c_str(), each.name.c_str(), each.difference.empty() ? "" : ", as today: ", each.difference.c_str(), each.wrong.c_str());
   }
-  std::printf("%zu scenes, %zu of them as today: %d wrong\n", outcomes.size(), as_today, wrong);
+  std::printf("%zu scenes, %zu of them as today, %zu left out: %d wrong\n", outcomes.size(), as_today, skipped, wrong);
   return wrong;
 }
 
@@ -40,7 +42,7 @@ void print(const std::vector<Parting>& partings) {
 
 int main(int count, char** words) {
   if (count < 2) return std::fprintf(stderr, "check <core.dylib> [walks=] [length=] [seed=] [today=] [like=] [tape=]... [keep=]\n"), 2;
-  std::map<std::string, std::string> options{{"walks", "20000"}, {"length", "60"}, {"seed", "1"}};
+  std::map<std::string, std::string> options{{"walks", ""}, {"length", "60"}, {"seed", "1"}};
   std::vector<std::string> tapes;
   for (int i = 2; i != count; ++i) {
     const std::string word = words[i];
@@ -73,7 +75,8 @@ int main(int count, char** words) {
     at = end + 1;
   }
   int wrong = examples(arm, today);
-  if (!today.empty()) return wrong == 0 ? 0 : 1;
+  const bool at_rest = !today.empty();
+  if (options["walks"].empty()) options["walks"] = at_rest ? "300" : "20000";
 
   std::optional<Arm> other;
   if (!options["like"].empty()) other.emplace(options["like"]);
@@ -83,7 +86,7 @@ int main(int count, char** words) {
   std::size_t events = 0;
   for (std::uint64_t seed = first; seed != first + walks; ++seed) {
     Tape tape;
-    std::string what = run(arm, walkFor(seed, length), &tape);
+    std::string what = at_rest ? runAtRest(arm, walkFor(seed, length), &tape) : run(arm, walkFor(seed, length), &tape);
     events += tape.size();
     if (what.empty() && other)
       if (const auto partings = follow(*other, tape); !partings.empty()) what = "the two cores part";
@@ -95,9 +98,9 @@ int main(int count, char** words) {
     std::printf("\n%zu walks, first %llu: %s\n", at.first, static_cast<unsigned long long>(at.second), rule.c_str());
     const bool parts = rule == "the two cores part";
     Walk walk = walkFor(at.second, length);
-    if (!parts) walk = shorter(arm, std::move(walk));
+    if (!parts) walk = shorter(arm, std::move(walk), at_rest);
     Tape tape;
-    const std::string what = run(arm, walk, &tape);
+    const std::string what = at_rest ? runAtRest(arm, walk, &tape) : run(arm, walk, &tape);
     std::printf("%s\n", what.c_str());
     if (parts) print(follow(*other, tape)); else std::printf("%s", text(tape).c_str());
     if (!options["keep"].empty()) std::ofstream(options["keep"] + "/walk-" + std::to_string(at.second) + ".tape") << text(tape);
