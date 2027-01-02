@@ -267,8 +267,8 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
     is still that one file, was not put together by hand, and the file is in it.
     [ui_queuefolderreplace]
 46. If the end came first, and only the missing list kept the queue from going on, it
-    goes on when that list arrives, unless a command about playing came in between, or the
-    file has failed. Another
+    goes on when that list arrives, unless a command about playing came in between, the
+    file has failed, or the queue would not go on any more (44). Another
     folder's list (rule 50) is not it.
     [4434dbe6]
 47. The repeat mode is what was chosen in the window. Before that, and again after every

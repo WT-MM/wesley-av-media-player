@@ -306,7 +306,8 @@ struct Run {
     if (at == each.names.end()) return;
     queue.list.replace(each.names, static_cast<int>(at - each.names.begin()));
     queue.sync(person.prefs.at_end);
-    const bool goes = std::exchange(queue.goes_on, false) && queue.list.nextIndex() >= 0;
+    const bool still = queue.by_hand || core.view().repeat == Repeat::All || person.prefs.at_end == AtEnd::Next;
+    const bool goes = std::exchange(queue.goes_on, false) && still && queue.list.nextIndex() >= 0;
     need((core.said<effect::OpenEntry>() != nullptr) == goes, "46: the end that came first is forgotten, or it goes on unasked");
     if (core.said<effect::OpenEntry>()) jump(queue.list.nextIndex());
   }
