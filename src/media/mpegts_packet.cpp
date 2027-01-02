@@ -439,6 +439,7 @@ bool parseProgramMapSection(std::span<const std::byte> section,
   while (cursor + 5 <= end) {
     ElementaryStream stream{};
     bool registeredOpus = false;
+    bool named = false;  // as something that is not sound
     stream.streamType = byteAt(section, cursor);
     stream.elementaryPid = static_cast<std::uint16_t>(
         readBigEndian16(section, cursor + 1) & 0x1FFFU);
@@ -477,8 +478,18 @@ bool parseProgramMapSection(std::span<const std::byte> section,
               stream.eac3Descriptor = true;
             } else if (identifier == 0x4F707573U /* 'Opus' */) {
               registeredOpus = true;
+            } else if (identifier == 0x4B4C5641U /* 'KLVA' */ ||
+                       identifier == 0x56414E43U /* 'VANC' */ ||
+                       identifier == 0x49443320U /* 'ID3 ' */) {
+              named = true;
             }
           }
+          break;
+        case 0x45:  // DVB VBI_data_descriptor
+        case 0x46:  // DVB VBI_teletext_descriptor
+        case 0x56:  // DVB teletext_descriptor
+        case 0x59:  // DVB subtitling_descriptor
+          named = true;
           break;
         default:
           break;
@@ -495,6 +506,9 @@ bool parseProgramMapSection(std::span<const std::byte> section,
         registeredOpus) {
       stream.kind = MediaTrackKind::Audio;
     }
+    stream.maybeAudio =
+        stream.streamType == static_cast<std::uint8_t>(TsStreamType::PrivatePes) &&
+        stream.kind != MediaTrackKind::Audio && !named;
     if (table.streamCount >= kMaximumProgramStreams) {
       table.truncated = true;
       break;

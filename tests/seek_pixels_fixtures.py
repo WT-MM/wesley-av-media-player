@@ -36,6 +36,11 @@ make('h264-broadcast.ts', *SOURCE, *X264, f'{GOP}:bframes=3:ref=4:open-gop=1:rep
 make('h264-no-idr.ts', '-i', str(root / 'h264-no-idr.mp4'), '-c', 'copy',
      '-bsf:v', 'h264_mp4toannexb,dump_extra=freq=keyframe')
 
+# Two channels in one recording. The second one has other pictures, and more of them
+# to lose.
+make('two-channels.ts', *SOURCE, '-f', 'lavfi', '-i', 'mandelbrot=size=320x180:rate=30,format=yuv420p', '-t', '4', '-map', '0', '-map', '1',
+     *X264, f'{GOP}:bframes=3:ref=4:repeat-headers=1', '-b:v:1', '4M', '-program', 'program_num=1:st=0', '-program', 'program_num=2:st=1')
+
 # Decoders other than VideoToolbox's; the last one for FFmpeg's.
 make('vp8.webm', *SOURCE, '-c:v', 'libvpx', '-g', '30', '-b:v', '2M', '-deadline', 'realtime')
 make('mpeg4.avi', *SOURCE, '-c:v', 'mpeg4', '-g', '30', '-bf', '0', '-b:v', '2M', '-vtag', 'XVID')

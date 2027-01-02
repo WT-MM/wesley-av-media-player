@@ -233,6 +233,65 @@ elif case == 'damaged':
         check(backends[-1] == 'mpv' and changes == 1, f'{name}: one change to mpv, and it stays there: {changes}')
         check(windows(reports)[-1]['playing'] == 1, f'{name}: it plays on')
         check('is damaged for this player' in log, f'{name}: the log says why')
+elif case == 'cutoff':
+    # A recording that was cut off, or is still being written, ends like any
+    # other file: Stop, Play Next and Loop happen. Cut within the last packet of
+    # sound it stood still instead, playing, with its last pictures never due.
+    import threading, time
+    clips = root / 'cutoff'
+    shutil.rmtree(clips, ignore_errors=True)
+    clips.mkdir()
+    whole = clips / 'whole.ts'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=8',
+                    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=8', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30',
+                    '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(whole)], check=True, timeout=60)
+    data = whole.read_bytes()
+    packets = [data[i:i + 188] for i in range(0, len(data), 188)]
+    sound = [i for i, p in enumerate(packets) if (p[1] & 31) << 8 | p[2] == 257]
+    starts = [i for i in sound if packets[i][1] & 64]
+    # Behind the first packet of a sound PES, in the middle of it, anywhere.
+    cuts = {'first': (starts[len(starts) // 2] + 1) * 188, 'middle': (starts[len(starts) * 2 // 3] + 3) * 188 + 77, 'any': len(data) * 7 // 10 + 5}
+    lengths = {}
+    script = 'atend:0@1,'
+    for name, size in cuts.items():
+        (clips / name).mkdir()
+        (clips / name / 'a.ts').write_bytes(data[:size])
+        shutil.copyfile(whole, clips / name / 'b.ts')
+        script += f'load:0:{clips / name / "a.ts"}@1,await:0:settled@1,report@1,gototime:0:3@200,play:0@1,report@4500,'
+    _, reports, samples = run(f'{case}-stop', whole, 'await:0:settled@1,' + script + 'quit@1', ms=60000)
+    rows = windows(reports)
+    check(all(s['backend'] == 'native' for s in samples if s['session_epoch']), 'plays on the native route')
+    for (name, _), before, after in zip(cuts.items(), rows[::2], rows[1::2]):
+        check(after['source'] == 'a.ts' and after['playing'] == 0 and after['pos'] > before['dur'] - 0.2,
+              f"{name}: stops at its end: {after['pos']:.2f} of {before['dur']:.2f}, playing {after['playing']}")
+    first = clips / 'first' / 'a.ts'
+    _, reports, _ = run(f'{case}-next', first, 'atend:1@1,await:0:settled@1,gototime:0:3@200,report@4000', ms=12000)
+    check(windows(reports)[-1]['source'] == 'b.ts' and windows(reports)[-1]['playing'] == 1, f'Play Next goes on with the next file: {windows(reports)[-1]["source"]}')
+    _, reports, _ = run(f'{case}-loop', first, 'atend:2@1,await:0:settled@1,gototime:0:3@200' + ',report@500' * 8, ms=12000)
+    positions = [r['pos'] for r in windows(reports)]
+    check(any(later < earlier for earlier, later in zip(positions, positions[1:])) and windows(reports)[-1]['playing'] == 1, f'Loop goes round: {positions}')
+    # Still being written, faster than it plays. It ends where it ended when it
+    # was opened; what came since is there when it is opened again.
+    growing = clips / 'growing.ts'
+    growing.write_bytes(data[:cuts['first']])
+    writing = True
+    def grow():
+        with growing.open('ab') as f:
+            for at in range(cuts['first'], len(data), 20_000):
+                if not writing: break
+                f.write(data[at:at + 20_000])
+                f.flush()
+                time.sleep(0.15)
+    writer = threading.Thread(target=grow, daemon=True)
+    writer.start()
+    _, reports, samples = run(f'{case}-growing', growing, 'atend:0@1,await:0:settled@1,report@1,gototime:0:3@200,play:0@1,report@4500,'
+                              f'load:0:{growing}@1,await:0:settled@1,report@1', ms=14000)
+    writing = False
+    writer.join()
+    before, after, again = windows(reports)
+    check(after['playing'] == 0 and after['pos'] > before['dur'] - 0.2, f"growing: ends where it was opened: {after['pos']:.2f} of {before['dur']:.2f}")
+    check(again['dur'] > before['dur'] + 0.5, f"growing: opened again it is longer: {before['dur']:.2f}, {again['dur']:.2f}")
+    check(all(s['backend'] == 'native' for s in samples if s['session_epoch']), 'growing: plays on the native route')
 elif case == 'pending':
     _, reports, _ = run(case, media, f'report@100,layout:0@1,open:{media}@50,report@1,report@3000', WAM_TEST_OPEN_DELAY_MS='1500')
     rows = windows(reports)
@@ -339,6 +398,14 @@ elif case == 'm2ts_audio':
     check(windows(reports)[0]['native'] and len(labels) == 2 and
           'French' in labels[1] and all('Stereo' in text for text in labels),
           f'M2TS lists both audio languages and their channel counts: {labels}')
+    # ffmpeg's own Blu-ray mode calls AAC private data, without a name. That
+    # played natively without sound and without a word; mpv finds the sound.
+    private = root / 'private.m2ts'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(stream), '-map', '0:v', '-map', '0:a:0', '-c', 'copy',
+                    '-mpegts_m2ts_mode', '1', '-f', 'mpegts', str(private)], check=True, timeout=60)
+    _, reports, _ = run(case + '-private', private, 'await:0:playing@1,report@300', ms=9000)
+    check(not windows(reports)[0]['native'] and len(of(reports, 'test_audio')[0]['labels']) == 1 and windows(reports)[0]['playing'] == 1,
+          f"AAC as private data plays in mpv, with its sound: {of(reports, 'test_audio')[0]['labels']}")
 elif case == 'same_source_subdrop':
     _, reports, _ = run(case, media, f'drop:0:{media}|{root}/cue.srt@1600,report@1800,'
                         f'load:0:{fallback}@10,report@1600')

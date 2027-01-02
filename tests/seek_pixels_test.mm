@@ -238,15 +238,19 @@ void checkLostPackets(const std::string& path, const std::string& name, const Pi
   std::ifstream file(path, std::ios::binary);
   const std::string bytes((std::istreambuf_iterator<char>(file)), {});
   const auto pid = [&](std::size_t at) { return (bytes[at + 1] & 0x1F) << 8 | static_cast<std::uint8_t>(bytes[at + 2]); };
-  std::map<int, std::vector<std::size_t>> packets;
-  for (std::size_t at = 0; at + kPacket <= bytes.size(); at += kPacket) packets[pid(at)].push_back(at);
-  const auto& picture = std::ranges::max_element(packets, {}, [](const auto& entry) { return entry.second.size(); })->second;
+  std::vector<std::size_t> picture, all;  // ffmpeg gives the first picture PID 256
+  for (std::size_t at = 0; at + kPacket <= bytes.size(); at += kPacket) {
+    if (pid(at) == 256) picture.push_back(at);
+    all.push_back(at);
+  }
   const std::string lossy = path + ".lossy.ts";
   unsigned wrongPixels = 0, missing = 0, single = 0, runs = 0, gaveUp = 0;
-  for (const std::size_t lost : {1U, 6U, 25U}) {
-    for (std::size_t from = picture.size() / 5; from + lost < picture.size() * 9 / 10; from += picture.size() / 17) {
+  // The last one is a stretch of everything, tables and other channels with it:
+  // what comes after it must be the same channel.
+  for (const auto& [lost, which] : {std::pair{std::size_t{1}, &picture}, {6, &picture}, {25, &picture}, {90, &all}}) {
+    for (std::size_t from = which->size() / 5; from + lost < which->size() * 9 / 10; from += which->size() / 17) {
       std::string rest = bytes;
-      for (std::size_t i = from + lost; i-- > from;) rest.erase(picture[i], kPacket);
+      for (std::size_t i = from + lost; i-- > from;) rest.erase((*which)[i], kPacket);
       std::ofstream(lossy, std::ios::binary) << rest;
       Player player(lossy.c_str());
       Pictures shown;

@@ -1516,17 +1516,22 @@ struct LastSound {
 
 // How long the sound lasts that begins in that PES: all the frames that are
 // whole. One PES holds several, so that its time alone is up to a fifth of a
-// second before the end. Zero if the framing is not known.
-[[nodiscard]] std::int64_t lastSoundTicks(
+// second before the end. Nothing if the framing is not known.
+[[nodiscard]] std::optional<std::int64_t> lastSoundTicks(
     SeekableByteReader& file, const MpegTsFraming& framing, std::uint16_t pid,
     MediaCodec codec, const LatmStreamMuxConfig* latm, const LastSound& sound) {
+  if (codec != MediaCodec::Aac && codec != MediaCodec::Ac3 &&
+      codec != MediaCodec::Eac3 && codec != MediaCodec::Mp3) {
+    return std::nullopt;
+  }
   // Unknown: sound comes by the PES, whatever its codec.
   const auto reader =
       std::make_unique<UnitReader>(file, framing, pid, MediaCodec::Unknown);
   reader->start(sound.packetOffset, std::nullopt, sound.tick);
   Unit unit;
-  if (reader->next(unit)) {
-    return 0;
+  if (const WalkStatus status = reader->next(unit)) {
+    // Cut off, or still being written: nobody is given this one.
+    return status == WalkEnd ? std::optional<std::int64_t>{0} : std::nullopt;
   }
   const std::span<const std::byte> bytes = unit.bytes;
   struct Frame {
@@ -1559,7 +1564,9 @@ struct LastSound {
     return {};
   };
   // The PES may begin within a frame, whose bytes may look like a header. The
-  // first real one is followed by another, or by the end.
+  // first real one is followed by another, or by the end, or by less than the
+  // header of one that goes on in the next PES.
+  constexpr std::size_t kHeader{7};
   std::size_t at = 0;
   for (; at < bytes.size(); ++at) {
     const Frame frame = frameAt(at);
@@ -1567,7 +1574,7 @@ struct LastSound {
       continue;
     }
     const std::size_t next = at + frame.bytes;
-    if (next == bytes.size() || (next < bytes.size() && frameAt(next).bytes != 0)) {
+    if (next <= bytes.size() && (bytes.size() - next < kHeader || frameAt(next).bytes != 0)) {
       break;
     }
   }
@@ -1757,6 +1764,7 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
     const ElementaryStream* audioStream = nullptr;
     std::uint8_t rejectedVideoType = 0;
     std::uint8_t rejectedAudioType = 0;
+    bool maybeAudio = false;
     for (std::uint8_t i = 0; i < programs.pmt.streamCount; ++i) {
       const ElementaryStream& stream = programs.pmt.streams[i];
       if (stream.kind == MediaTrackKind::Video) {
@@ -1784,6 +1792,7 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
           rejectedAudioType = stream.streamType;
         }
       } else {
+        maybeAudio |= stream.maybeAudio;
         if (inventory.metadata < std::numeric_limits<std::uint8_t>::max()) {
           ++inventory.metadata;
         }
@@ -1843,6 +1852,12 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
       result.error = MediaRefusalClass::UnsupportedStreamType;
       result.message = "Requested audio PID is unavailable";
       return result;
+    }
+    // No sound that is known as such, and a stream that may be some: mpv looks
+    // into it. Here the film would play without a sound and without a word.
+    if (audioStream == nullptr && maybeAudio && rejectedAudioType == 0 &&
+        !requested.selection.ignoreAudio) {
+      rejectedAudioType = static_cast<std::uint8_t>(TsStreamType::PrivatePes);
     }
     if (audioStream == nullptr && rejectedAudioType != 0) {
       result.status = MediaSourceOpenStatus::Unsupported;
@@ -1962,15 +1977,15 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
             lastPresentation +
             static_cast<std::int64_t>(state->videoFrameDurationTicks);
         if (lastSound.found) {
-          const std::int64_t ticks =
+          const std::optional<std::int64_t> ticks =
               lastSoundTicks(*state->reader, state->framing, state->audio.pid,
                              state->audio.codec,
                              facts.hasLatmConfig ? &facts.latmConfig : nullptr,
                              lastSound);
-          presentationEnd = std::max(presentationEnd, lastSound.tick + ticks);
-          if (ticks > 0) {
+          presentationEnd = std::max(presentationEnd, lastSound.tick + ticks.value_or(0));
+          if (ticks) {
             soundEnd = mediaTimeFromTicks(
-                lastSound.tick + ticks - state->originTick, kTimestampHz);
+                lastSound.tick + *ticks - state->originTick, kTimestampHz);
           }
         }
         if (presentationEnd > endTick) {

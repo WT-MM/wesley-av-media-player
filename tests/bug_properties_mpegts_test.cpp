@@ -582,22 +582,32 @@ bool audioSeekKeepsTheTimeline(Random& random, std::ostream& describe,
 // the first AAC stream is the selection; an admitted one opens with exactly
 // that stream selected, a refused one refuses as CodecConfiguration naming
 // 0x0F; with no AAC, any audio-kind stream refuses as UnsupportedStreamType
-// naming the first one's type; and only a program with no audio-kind stream at
-// all opens as video-only.
+// naming the first one's type. Private data that no descriptor names, or names as
+// something unknown, may be sound too: ffmpeg writes AAC into an .m2ts like that,
+// and it played without sound and without a word. It refuses as well, and only a
+// program without any of these opens as video-only, whatever teletext, subtitles
+// and metadata it has.
 void everyDroppedSoundtrackIsNamed() {
   forAll("TS-11 no admissible soundtrack refuses by name; no soundtrack opens",
          0xB2700, 400, [](Random& random, std::ostream& describe) {
-    enum Kind { GoodAac, BadAac, Dts, Opus, Data };
-    constexpr const char* kNames[] = {"AAC", "refused AAC", "DTS", "Opus", "data"};
+    enum Kind { GoodAac, BadAac, Dts, Opus, Unnamed, Language, Pcm, Teletext, Subtitles, Klv };
+    constexpr const char* kNames[] = {"AAC", "refused AAC", "DTS", "Opus", "unnamed", "a language", "PCM", "teletext", "subtitles", "KLV"};
     std::vector<Kind> kinds(static_cast<std::size_t>(random.range(0, 3)));
     std::vector<ts::Mux::PmtStream> streams{{0x1B, kVideoPid, {}}};
+    const bool quiet = random.chance(1, 2);
     describe << "streams:";
     for (std::size_t i = 0; i < kinds.size(); ++i) {
-      kinds[i] = static_cast<Kind>(random.range(0, 4));
+      // Half of the programs have no sound that is known as such.
+      kinds[i] = static_cast<Kind>(random.range(quiet ? Unnamed : GoodAac, Klv));
       describe << ' ' << kNames[kinds[i]];
       const unsigned pid = kAudioPid + static_cast<unsigned>(i);
       Bytes descriptors;
       if (kinds[i] == Opus) ts::put(descriptors, {0x05, 4, 'O', 'p', 'u', 's'});
+      if (kinds[i] == Language) ts::put(descriptors, {0x0A, 4, 'd', 'e', 'u', 0});
+      if (kinds[i] == Pcm) ts::put(descriptors, {0x05, 4, 'B', 'S', 'S', 'D'});
+      if (kinds[i] == Teletext) ts::put(descriptors, {0x0A, 4, 'd', 'e', 'u', 0, 0x56, 5, 'd', 'e', 'u', 0x09, 0});
+      if (kinds[i] == Subtitles) ts::put(descriptors, {0x59, 8, 'd', 'e', 'u', 0x10, 0, 1, 0, 1});
+      if (kinds[i] == Klv) ts::put(descriptors, {0x05, 4, 'K', 'L', 'V', 'A'});
       streams.push_back({kinds[i] == GoodAac || kinds[i] == BadAac ? 0x0FU
                          : kinds[i] == Dts                        ? 0x82U
                                                                   : 0x06U,
@@ -625,7 +635,7 @@ void everyDroppedSoundtrackIsNamed() {
       return kind == GoodAac || kind == BadAac;
     });
     const auto audio = std::find_if(kinds.begin(), kinds.end(),
-                                    [](Kind kind) { return kind != Data; });
+                                    [](Kind kind) { return kind <= Opus; });
     if (aac != kinds.end() && *aac == GoodAac) {
       return got.asset != nullptr &&
              got.asset->descriptor()->selectedAudio ==
@@ -638,6 +648,9 @@ void everyDroppedSoundtrackIsNamed() {
     if (aac != kinds.end()) return refused(MediaRefusalClass::CodecConfiguration, "0x0F");
     if (audio != kinds.end()) {
       return refused(MediaRefusalClass::UnsupportedStreamType, *audio == Dts ? "0x82" : "0x06");
+    }
+    if (std::ranges::any_of(kinds, [](Kind kind) { return kind <= Pcm; })) {
+      return refused(MediaRefusalClass::UnsupportedStreamType, "0x06");
     }
     return got.asset != nullptr && !got.asset->descriptor()->selectedAudio;
   });
@@ -851,6 +864,73 @@ Bytes eac3Frame(Random& random, unsigned strmtyp, unsigned substream, std::size_
   return frame;
 }
 
+// TS-17: a recording that was cut off, or that was still being written, could
+// stand still at its end: it "played", its last pictures never came due, and
+// Stop, Play Next and Loop never happened. The sound packet that the cut goes
+// through is not given to anyone, but the sound was said to last as long as the
+// file. Rule: wherever a file is cut, its sound track ends where the sound ends
+// that the cursor gives, to one access unit.
+void aCutRecordingSaysWhereItsSoundEnds() {
+  forAll("TS-17 a cut file says where its sound ends", 0xB2D00, 400, [](Random& random, std::ostream& describe) {
+    constexpr std::uint64_t kSoundFrame = 1920;  // 1,024 samples at 48 kHz in ticks
+    const Stream stream = makeStream(random);
+    const std::uint64_t first = 153'000;
+    const std::uint64_t ticks = stream.units.size() * kFrameTicks;
+    // The sound, and where each of its access units begins.
+    Bytes sound;
+    std::vector<std::size_t> begins;
+    for (std::uint64_t at = 0; at < ticks; at += kSoundFrame) {
+      begins.push_back(sound.size());
+      const Bytes frame = adtsFrame(random, static_cast<std::size_t>(random.range(40, 700)));
+      sound.insert(sound.end(), frame.begin(), frame.end());
+    }
+    const bool aligned = random.chance(1, 2);
+    ts::Mux out;
+    out.tables(kVideoPid, {{0x1B, kVideoPid}, {0x0F, kAudioPid}});
+    std::size_t sent = 0;
+    for (std::size_t k = 0; k < stream.units.size(); ++k) {
+      const std::uint64_t pts = first + k * kFrameTicks;
+      out.write(kVideoPid, ts::pes(0xE0, pts, std::nullopt, stream.units[k].bytes), pts - 63'000, stream.units[k].key);
+      // Sound up to this picture, a few access units to a PES.
+      while (sent < sound.size()) {
+        const auto unit = static_cast<std::size_t>(std::ranges::lower_bound(begins, sent) - begins.begin());
+        const auto last = std::min(begins.size(), unit + static_cast<std::size_t>(random.range(1, 6)));
+        if (unit >= begins.size() || first + last * kSoundFrame > pts + kFrameTicks) break;
+        std::size_t end = last < begins.size() ? begins[last] : sound.size();
+        if (!aligned && end < sound.size()) end += static_cast<std::size_t>(random.range(0, 30));
+        const Bytes part(sound.begin() + static_cast<std::ptrdiff_t>(sent), sound.begin() + static_cast<std::ptrdiff_t>(end));
+        out.write(kAudioPid, ts::pes(0xC0, first + unit * kSoundFrame, std::nullopt, part));
+        sent = end;
+      }
+    }
+    Bytes file = out.take();
+    file.resize(static_cast<std::size_t>(random.range(static_cast<std::int64_t>(file.size() / 3), static_cast<std::int64_t>(file.size()))));
+    if (random.chance(1, 2)) file.resize(file.size() / 188 * 188);
+    describe << stream.units.size() << " pictures, cut at " << file.size() << (file.size() % 188 == 0 ? ", a whole packet" : "");
+    const MpegTsPrepareOutcome got = prepareMpegTs(std::make_shared<ts::MemoryReader>(std::move(file)), "cut.ts", {});
+    if (!got.asset || !got.asset->descriptor()->selectedAudio) return true;  // cut before there was anything
+    const auto plan = got.asset->planGeneration({0, kTimestampHz}, MediaSeekMode::Accurate);
+    const auto cursor = plan.plan ? got.asset->makeAudioCursor(*plan.plan) : nullptr;
+    if (!cursor) return false;
+    Bytes given;
+    std::int64_t begin = -1;
+    while (true) {
+      const auto read = cursor->readNext();
+      const auto* sample = std::get_if<MpegTsCompressedSample>(&read);
+      if (!sample) break;
+      if (begin < 0) begin = mediaTimeToTicks(sample->presentationTime, kTimestampHz, 1, TickRounding::Exact).value_or(0);
+      given.insert(given.end(), sample->bytes.begin(), sample->bytes.end());
+    }
+    const auto whole = std::ranges::upper_bound(begins, given.size()) - begins.begin() - 1;
+    if (whole <= 0) return true;
+    const std::int64_t end = begin + static_cast<std::int64_t>(static_cast<std::uint64_t>(given.size() == sound.size() ? begins.size() : static_cast<std::size_t>(whole)) * kSoundFrame);
+    const auto* track = findMediaTrack(*got.asset->descriptor(), *got.asset->descriptor()->selectedAudio);
+    const double stated = static_cast<double>(track->duration.value) * kTimestampHz / track->duration.timescale;
+    describe << ": the sound is said to end at " << stated << ", and ends at " << end;
+    return stated >= static_cast<double>(end) && stated <= static_cast<double>(end + static_cast<std::int64_t>(kSoundFrame));
+  });
+}
+
 // TS-15 (B123 7cd954f, in part): E-AC-3 dependent-substream and
 // extra-programme frames were counted as access units of their own, which
 // corrupted the timeline whenever their channel count matched. Rule: the one
@@ -1052,6 +1132,7 @@ int main(int argc, char** argv) {
   everyDroppedSoundtrackIsNamed();
   mpeg2SeeksStartOnASequenceHeader();
   durationCoversEverySample();
+  aCutRecordingSaysWhereItsSoundEnds();
   seekBackoffIsMeasuredInTime();
   eac3AccessUnitsAreIndependentSubstreamZero();
   dtsExtensionIsNeverDecodedAsCore();
