@@ -37,9 +37,9 @@ struct Facts { engine: Engine, duration: f64, last: f64, width: f64, height: f64
 // --- Export, captions, translation
 enum Format { Mp4H264, Mp4Hevc, WebmVp9, MkvCopy, Gif }
 struct Crop { x: f64, y: f64, width: f64, height: f64 }
-struct ExportOrder { source: Source, from: f64, to: f64, speed: f64, keep_pitch: bool, crop: Crop, picture: Picture, format: Format, audio: u32 }
-struct CaptionOrder { source: Source, duration: f64, audio: u32, language: str, translate_to: str }
-struct TranslateOrder { source: Source, text: TrackKey, place: u32, language: str, to: str }
+struct ExportOrder { source: Source, from: f64, to: f64, speed: f64, keep_pitch: bool, crop: Crop, picture: Picture, format: Format, audio: Option<u64> }
+struct CaptionOrder { source: Source, duration: f64, audio: Option<u64>, language: str, translate_to: str }
+struct TranslateOrder { source: Source, text: TrackKey, language: str, to: str }
 enum JobEnd { Done { path: str }, Cancelled, Failed { reason: str } }
 enum Question { Engine, LanguagePack }
 enum AtEnd { Stop, Next, Loop }

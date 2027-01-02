@@ -52,6 +52,13 @@ struct Queue {
   void hand() { by_hand = true; restored = false; }
 };
 
+// The lists that came for the file (rule 37).
+struct Lists {
+  std::vector<AudioTrack> audio;
+  std::vector<TextTrack> text;
+  std::vector<double> chapters;
+};
+
 struct Run {
   const Arm& arm;
   const Walk& walk;
@@ -59,6 +66,8 @@ struct Run {
   World world;
   Person person;
   Queue queue;
+  std::optional<Lists> read, listed;
+  std::uint64_t session{0};  // the current one before the event
   Tape* tape;
   std::string wrong{};
   std::string awaited{};  // what the last OpenEntry asked for
@@ -76,6 +85,7 @@ struct Run {
   void send(const Event& event) {
     if (!wrong.empty() || !core.broken.empty()) return;
     const View before = core.view();
+    session = core.told() ? core.told()->session : 0;
     core.send(event);
     if (tape) tape->push_back({event, core.said()});
     if (!core.broken.empty()) return;
@@ -93,6 +103,8 @@ struct Run {
     const View& now = core.view();
     std::visit([&]<class E>(const E& each) {
       if constexpr (std::is_same_v<E, event::Open>) {
+        if (!before.file || before.file->source.name != each.source.name) read.reset();
+        listed.reset();
         person.audio = each.memory && each.memory->audio;
         person.audio_id = person.audio ? std::optional(each.memory->audio->id) : std::nullopt;
         person.text = !each.text.empty() || (each.memory && !std::holds_alternative<textmemory::Unset>(each.memory->text.value));
@@ -122,6 +134,15 @@ struct Run {
         if (answers && queue.with_text[each.source.name]) person.text = true;
         awaited.clear();
       }
+      if constexpr (std::is_same_v<E, event::Tracks>)
+        if (now.file && now.file->source.name == each.source && now.file->source.local && each.known && now.file->entry <= 1) read = Lists{each.audio, each.text, each.chapters};
+      if constexpr (std::is_same_v<E, event::Listed>)
+        if (before.file && before.file->phase == Phase::Ready && each.session == session) listed = Lists{each.audio, each.text, each.chapters};
+      if constexpr (std::is_same_v<E, event::Opened>)
+        if (each.session == session) {
+          if (before.file->entry != 0 && each.entry > before.file->entry) read.reset(), listed.reset();
+          if (each.facts.engine == Engine::Native) listed.reset();
+        }
       if constexpr (std::is_same_v<E, event::ChooseAudio>) if (now.file && std::any_of(now.file->audio_tracks.begin(), now.file->audio_tracks.end(), [&](const AudioTrack& track) { return track.id == each.id; }))
           person.audio = true, person.audio_id = each.id;
       if constexpr (std::is_same_v<E, event::ChooseText> || std::is_same_v<E, event::AddText> || std::is_same_v<E, event::ToggleText>)
@@ -163,6 +184,12 @@ struct Run {
     }, event.value);
     for (const Effect& each : core.said())
       if (const auto* tell = std::get_if<effect::Tell>(&each.value); tell && std::holds_alternative<message::AudioRefused>(tell->message.value)) person.audio_id = now.file->audio;
+    if (now.file) {
+      const Lists& lists = listed ? *listed : read ? *read : Lists{};
+      std::vector<TextTrack> own;
+      for (const auto& each : now.file->text_tracks) if (each.key.origin == Origin::File) own.push_back(each);
+      need(now.file->audio_tracks == lists.audio && own == lists.text && now.file->chapters == lists.chapters, "37: another list than the engine's, or the readers'");
+    }
     queue.sync(person.prefs.at_end);
     std::vector<std::string> names(queue.list.entries().begin(), queue.list.entries().end());
     need(now.queue == names, "45 to 52: the queue's entries");
@@ -253,7 +280,7 @@ struct Run {
     }
     need(file.audio == engine.facts.audio, "43c: shows another audio track than plays");
     if (person.audio && engine.facts.audio && std::any_of(file.audio_tracks.begin(), file.audio_tracks.end(), [&](const AudioTrack& each) { return each.id == person.audio_id; }))
-      need(engine.facts.audio == person.audio_id || (engine.facts.engine == Engine::Native && person.audio_id == 5) || core.told()->entry > 1 || person.audio_id == 0,
+      need(engine.facts.audio == person.audio_id || (engine.facts.engine == Engine::Native && person.audio_id >= 5) || core.told()->entry > 1 || person.audio_id == 0,
            "43d: the audio track chosen last does not play");
   }
 
@@ -291,7 +318,7 @@ void Run::perform(const Act& act) {
     case 30: return send(event::Volume{x / 50});
     case 31: return send(event::Mute{a % 2 == 0});
     case 32: return send(event::Rate{x / 30});
-    case 33: case 34: return send(event::ChooseAudio{1 + 2 * (a % 3)});
+    case 33: case 34: return send(event::ChooseAudio{1 + 2 * (a % 4)});
     case 35: case 36: {
       if (!file || file->text_tracks.empty() || a % 4 == 0) return send(event::ChooseText{});
       return send(event::ChooseText{file->text_tracks[a % file->text_tracks.size()].key});

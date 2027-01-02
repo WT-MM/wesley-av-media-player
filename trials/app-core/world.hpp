@@ -20,6 +20,9 @@ struct Film {
   double duration{0};
   std::vector<AudioTrack> audio;
   std::vector<TextTrack> text;
+  // What only mpv knows, listed after the others.
+  std::vector<AudioTrack> more_audio;
+  std::vector<TextTrack> more_text;
   std::vector<double> chapters;
   std::vector<BesideFile> beside;
   std::vector<std::string> folder;

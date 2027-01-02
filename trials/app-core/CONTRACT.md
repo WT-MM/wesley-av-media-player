@@ -76,6 +76,9 @@ negative or huge; an event whose number makes no sense changes nothing.
 - E11 `last` in the facts is the latest position that has both picture and sound (0
   unknown). An engine with `repeats` starts a file again by itself while `repeat`
   is set, and then does not report the end.
+- E12 A track has one number, the same on both engines and in `Tracks`, and never 0. The
+  lists differ: mpv sends its own with `Listed` and knows tracks that WAM's readers leave
+  out. The native engine sends no list; `Tracks` is what it can know.
 
 ## Effects, and their order
 
@@ -199,9 +202,11 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 36. When a local file is opened that was not open just before, `ReadTracks` and
     `ReadBeside` go out; `also` is the remembered subtitle file, or empty. The same file
     opened again keeps what was read, added and made for it, and asks for nothing.
-37. `Tracks` with `known` is the file's list for good. Before it, and without it,
-    `Listed` is. An answer for a file that is not open any more is dropped. [B281
-    65c35047 dd42f61b]
+37. The file's list (tracks and chapters) is the newest `Listed`, if there is one, else
+    `Tracks` if it is `known`. An `Opened` of the native engine and an `Open` of the same
+    file forget what was `Listed`. So the list may become longer or shorter when another
+    engine plays; the two are never merged. An answer for a file that is not open any more
+    is dropped. [B281 65c35047 dd42f61b]
 38. Subtitles are listed in this order: the file's own, `Captions` once `SawCaptions`
     came, then files and made tracks as they were added. A file is listed once. [B282]
 39. Automatic subtitles are the first of these that there is:
@@ -232,7 +237,10 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
        `AudioRefused` is told and what plays becomes the choice. If it plays it, and
        something else did before, `AudioNow`. An automatic wish that is refused is
        dropped in silence. Neither is tried again. Only an answer to what was asked last
-       (E7) can be a refusal; an older one just tells what plays. [05350771 ui_trackmatrix]
+       (E7) can be a refusal; an older one just tells what plays. A chosen track that the list
+       does not have is no refusal either: nothing is told, and the choice stays, since the
+       other engine may know it. If a list comes later that has it, that is when it is told.
+       [05350771 ui_trackmatrix]
     d. Of two choices the later wins, also while the first is on its way. Choosing a track
        that is not listed changes nothing.
     e. `TextDelay` into [-60, 60], to the millisecond. `AudioDelay` into [-10, 10], to the
@@ -288,10 +296,12 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
     setting is on; if not, volume and rate stay as they are and the picture is upright. Volume put
     back does not unmute. Trim, crop, export speed and deinterlace are never remembered.
     [464391bc]
-55. A track is stored with its id and its place among the file's own of that kind. Id 0 was
+55. A track is stored with its id and its place among the file's own of that kind, in the
+    list there is. Id 0 was
     written by an older WAM: then the place counts, once the list is there. A made track that
     was saved to a file is stored as that file. One that was not is stored as what it was made
-    from; captions, which are made from nothing, as the choice before them. [369debd0]
+    from. Captions are made from nothing: without a file they, and a translation of them, are
+    stored as the last choice that was neither. [369debd0]
 56. `SavePosition` goes out for a local file that had opened: at `Checkpoint`, and before it is
     left by `Open`, `Close` or `Failed`. None if here is less than 5 s after the start, or before
     the end if that is known. [B381 ui_resume ui_replace_resume]
@@ -316,7 +326,8 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 60. One at a time, whatever it is. Refused, in this order: `NoFile`, `Busy`, and for an
     export its obstacle.
 61. What is exported or captioned is what was there at `AskExport` or `AskCaptions`, however long
-    the panel stays open; an open end is the duration. `AskedNowhere` forgets it. Asking twice asks
+    the panel stays open; an open end is the duration. Tracks are ordered by number, not by
+    place: a list may leave some out that whoever does the job has to count. `AskedNowhere` forgets it. Asking twice asks
     with the newer. `ExportTo` and `CaptionsTo` without having asked do nothing. [3ab85856]
 62. A caption job makes a track, numbered in `StartCaptions`, and a second one if `translate_to` is
     set. `MadeTrack` lists or updates it, if its file is open. The first time, the captions are
