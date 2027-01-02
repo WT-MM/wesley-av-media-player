@@ -66,6 +66,9 @@ struct EditOptions {
   // Which of the source's audio streams a re-encode uses, by FFmpeg's name for
   // it behind "0:" (media::AudioTrackInfo::stream). A stream copy keeps them all.
   std::string audio_stream = "a:0";
+  // The number of the transport stream's program that plays: picture, sound and
+  // a copy's tracks are all of that one. 0 where there are no programs.
+  int program = 0;
   // How the picture is turned on screen: clockwise by a multiple of 90, then
   // mirrored. The crop rectangle is a part of the picture after both.
   int rotation = 0;
@@ -232,7 +235,7 @@ struct ExportSource {
   std::vector<Track> subtitles;
 };
 // Reads the text of the command inspectExportProcess builds.
-ExportSource parseExportSource(const std::string& printed);
+ExportSource parseExportSource(const std::string& printed, int program = 0);
 ProcessCommand inspectExportProcess(const std::filesystem::path& ffmpeg,
                                     const EditOptions& options);
 

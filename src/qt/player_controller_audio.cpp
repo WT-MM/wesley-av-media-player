@@ -14,7 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
+#include <tuple>
 
 namespace wam::qt {
 namespace {
@@ -45,6 +45,15 @@ std::string memoryKey(const QUrl &url) {
              : std::string();
 }
 
+// A track by its number. Its place counts where the number is not known: an
+// older WAM wrote that, or another file did.
+int indexOf(const std::vector<AudioTrackInfo> &tracks, std::uint64_t number, int place) {
+  for (std::size_t i = 0; number != 0 && i < tracks.size(); ++i)
+    if (tracks[i].number == number)
+      return static_cast<int>(i);
+  return place < static_cast<int>(tracks.size()) ? place : -1;
+}
+
 } // namespace
 
 QVariantList PlayerController::audioTracks() const {
@@ -63,9 +72,23 @@ std::uint64_t PlayerController::audioTrackNumber(int index) const {
 }
 
 std::string PlayerController::activeAudioStream() const {
-  return active_audio_track_ >= 0 && active_audio_track_ < static_cast<int>(audio_tracks_.size())
-             ? audio_tracks_[static_cast<std::size_t>(active_audio_track_)].stream
-             : ::wam::EditOptions{}.audio_stream;
+  const auto at = static_cast<std::size_t>(active_audio_track_);
+  if (at < audio_tracks_.size())
+    return audio_tracks_[at].stream;
+  const int program = playingProgram();
+  return (program > 0 ? "p:" + std::to_string(program) + ":" : std::string()) + ::wam::EditOptions{}.audio_stream;
+}
+
+int PlayerController::playingProgram() const {
+  if (nativeRouteActive()) {
+    const auto descriptor = native_->mediaDescriptor();
+    return descriptor ? descriptor->program : 0;
+  }
+  if (!engineReady())
+    return 0;
+  const auto of = [this](const char *track) { return static_cast<int>(mpv_.intProperty(track).value_or(0)); };
+  const int program = of("current-tracks/video/program-id");
+  return program > 0 ? program : of("current-tracks/audio/program-id");
 }
 
 bool PlayerController::audioTrackSwitching() const {
@@ -80,10 +103,8 @@ bool PlayerController::audioTrackSwitching() const {
 // a trade worth making.
 std::vector<PlayerController::MpvTrack> PlayerController::mpvTracks() const {
   std::vector<MpvTrack> tracks;
-  const std::int64_t count = std::min<std::int64_t>(
-      mpv_.intProperty("track-list/count").value_or(0), std::numeric_limits<int>::max());
   bool numbered = true;
-  for (std::int64_t row = 0; row < count; ++row) {
+  for (std::int64_t row = 0;; ++row) {
     const auto field = [&](const char *name) {
       const QByteArray property = QByteArrayLiteral("track-list/") + QByteArray::number(row) + '/' + name;
       return mpv_.stringProperty(property.constData()).value_or(QString());
@@ -91,6 +112,8 @@ std::vector<PlayerController::MpvTrack> PlayerController::mpvTracks() const {
     const auto yes = [&](const char *name) { return field(name) == QLatin1String("yes"); };
     MpvTrack track;
     track.type = field("type");
+    if (track.type.isEmpty())
+      break;
     track.id = field("id").toLongLong();
     if (track.id <= 0)
       continue;
@@ -123,6 +146,34 @@ std::vector<PlayerController::MpvTrack> PlayerController::mpvTracks() const {
   return tracks;
 }
 
+std::pair<std::vector<AudioTrackInfo>, std::vector<std::int64_t>> PlayerController::mpvAudio() const {
+  std::vector<AudioTrackInfo> tracks;
+  std::vector<std::int64_t> aids;
+  for (const MpvTrack &track : mpvTracks()) {
+    if (track.type != QLatin1String("audio"))
+      continue;
+    tracks.push_back({track.number,
+                      track.index ? std::to_string(*track.index) : "a:" + std::to_string(tracks.size()),
+                      0, track.language.toStdString(), track.title.toStdString(),
+                      track.codec.toStdString(), track.channels, track.defaultFlag});
+    aids.push_back(track.id);
+  }
+  return {std::move(tracks), std::move(aids)};
+}
+
+void PlayerController::selectHandedOverAudio() {
+  if (!handed_over_audio_)
+    return;
+  const auto [tracks, aids] = mpvAudio();
+  if (tracks.empty())
+    return;
+  int at = indexOf(tracks, handed_over_audio_->number, handed_over_audio_->index);
+  if (at < 0)
+    at = static_cast<int>(tracks.size()) - 1;
+  if (const std::int64_t aid = aids[static_cast<std::size_t>(at)]; aid != mpv_.currentTrackId("aid"))
+    static_cast<void>(mpv_.setTrackSelection("aid", aid));
+}
+
 void PlayerController::refreshAudioTracks() {
   const bool native = nativeRouteActive();
   std::vector<AudioTrackInfo> tracks;
@@ -146,29 +197,12 @@ void PlayerController::refreshAudioTracks() {
                             static_cast<unsigned>(track.audio->channels), false});
   } else if (engineReady() && !loading() && !mpv_.opening()) {
     // While loading, mpv may still hold the file being replaced.
-    const std::int64_t aid = mpv_.currentTrackId("aid");
-    for (const MpvTrack &track : mpvTracks()) {
-      if (track.type != QLatin1String("audio"))
-        continue;
-      if (track.id == aid)
-        active = static_cast<int>(tracks.size());
-      tracks.push_back({track.number,
-                        track.index ? std::to_string(*track.index) : "a:" + std::to_string(tracks.size()),
-                        0, track.language.toStdString(), track.title.toStdString(),
-                        track.codec.toStdString(), track.channels, track.defaultFlag});
-      aids.push_back(track.id);
-    }
+    std::tie(tracks, aids) = mpvAudio();
+    if (const auto at = std::find(aids.begin(), aids.end(), mpv_.currentTrackId("aid")); at != aids.end())
+      active = static_cast<int>(at - aids.begin());
   }
-  // A track by its number. Its place counts where the number is not known:
-  // an older WAM wrote that, or another file did.
-  const auto find = [&](std::uint64_t number, int place) {
-    for (std::size_t i = 0; number != 0 && i < tracks.size(); ++i)
-      if (tracks[i].number == number)
-        return static_cast<int>(i);
-    return place < static_cast<int>(tracks.size()) ? place : -1;
-  };
   if (playing)
-    active = find(*playing, -1);
+    active = indexOf(tracks, *playing, -1);
 
   // What a file begins with: of its default tracks, or of all if it has none, the
   // one in the best of the user's languages. But an engine that passed over the
@@ -190,32 +224,21 @@ void PlayerController::refreshAudioTracks() {
   bool restored = false;
   if (pending_memory_ && pending_memory_->audio && !tracks.empty() && !loading() && (!native || playing)) {
     pending_memory_->audio = false;
-    if (const int wanted = find(pending_memory_->memory.audio_number, pending_memory_->memory.audio_track);
+    if (const int wanted = indexOf(tracks, pending_memory_->memory.audio_number, pending_memory_->memory.audio_track);
         wanted >= 0) {
       initial = wanted;
       restored = true;
     }
   }
-  if (!native && !tracks.empty()) {
-    const auto play = [&](int index) {
-      if (index < 0 || (index != active && !mpv_.setTrackSelection("aid", aids[static_cast<std::size_t>(index)])))
-        return false;
-      active = index;
-      return true;
-    };
-    // mpv took the file over. What it was told to open is a place in the native
-    // list; the number says whether that is the track.
-    if (const auto before = std::exchange(handed_over_audio_, std::nullopt))
-      static_cast<void>(play(find(before->number, before->index)));
-    // The native route refused the switched-to track and handed the file to mpv.
-    if (auto *loaded = std::get_if<MediaLoaded>(&media_phase_); loaded && loaded->audio_switch) {
-      const AudioSwitch wanted = *std::exchange(loaded->audio_switch, std::nullopt);
-      clearTrackSwitchPicture();
-      // Without an index it was an output device's re-open: mpv keeps its choice.
-      if (wanted.index >= 0 && !play(find(wanted.number, wanted.index)))
-        setLastNotice(QStringLiteral("Could not switch the audio track."));
-      emit activeAudioTrackChanged();
-    }
+  // The native route refused the switched-to track and handed the file to mpv.
+  // Without an index it was an output device's re-open.
+  if (auto *loaded = std::get_if<MediaLoaded>(&media_phase_);
+      !native && !tracks.empty() && loaded && loaded->audio_switch) {
+    const AudioSwitch wanted = *std::exchange(loaded->audio_switch, std::nullopt);
+    clearTrackSwitchPicture();
+    if (wanted.index >= 0 && active < 0)
+      setLastNotice(QStringLiteral("Could not switch the audio track."));
+    emit activeAudioTrackChanged();
   }
   // The route may have changed: audio delay follows it.
   if (const bool available = audioDelayAvailable(); available != audio_delay_available_) {

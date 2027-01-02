@@ -412,16 +412,18 @@ bool PlayerController::beginRoutedFallbackOpen(
   // ticks. A new open is still Loading and has no position to carry over.
   if (source == source_ && !loading())
     routed.initial_position = position_;
+  int playing = -1;
   const auto *opening = std::get_if<MediaOpening>(&media_phase_);
   if (opening && opening->audio_switch && source == source_) {
     routed.initial_position = opening->audio_switch->position;
-    routed.audio_ordinal = opening->audio_switch->index;
+    playing = opening->audio_switch->index;
   } else if (source == source_ && !initial_audio_choice_) {
-    routed.audio_ordinal = active_audio_track_;
+    playing = active_audio_track_;
   }
   handed_over_audio_.reset();
-  if (const auto at = static_cast<std::size_t>(routed.audio_ordinal); at < audio_tracks_.size()) {
-    handed_over_audio_ = AudioSwitch{routed.audio_ordinal, audio_tracks_[at].number};
+  if (const auto at = static_cast<std::size_t>(playing); at < audio_tracks_.size()) {
+    handed_over_audio_ = AudioSwitch{playing, audio_tracks_[at].number};
+    routed.audio_handed_over = true;
     routed.program = audio_tracks_[at].program;
   }
   reattachSubtitlesToMpv();
@@ -2101,9 +2103,9 @@ int PlayerController::previousChapter() {
 // judges the track by its old read-ahead. Only then is it selected again, as
 // that restarts a read. A busy Mac makes a miss look like a read, so one that
 // has no line after 3.1 seconds is selected again too. Between two lines there
-// is none: stop after 7 seconds.
-void PlayerController::awaitPausedSubtitle(quint64 selection, bool reading, int look) {
-  QTimer::singleShot(100, this, [this, selection, reading, look]() mutable {
+// is none: stop 7 seconds after the last read began.
+void PlayerController::awaitPausedSubtitle(quint64 selection, bool reading, int look, int last) {
+  QTimer::singleShot(100, this, [this, selection, reading, look, last]() mutable {
     if (selection != subtitle_selection_revision_ || !paused_ || loading() || nativeRouteActive() ||
         !subtitles_)
       return;
@@ -2111,13 +2113,15 @@ void PlayerController::awaitPausedSubtitle(quint64 selection, bool reading, int 
     if (!source || source->mpvSid <= 0)
       return;
     applyObservedSubtitleText(mpv_.stringProperty("sub-text").value_or(QString()));
-    if (!mpv_subtitle_text_.isEmpty() || look == 70)
+    if (!mpv_subtitle_text_.isEmpty() || look == last)
       return;
     if (look == 31 || (!reading && (look & (look + 1)) == 0)) { // after 0.1, 0.3, 0.7, 1.5, 3.1 and 6.3 s
       mpv_.selectSubtitleTrack(0);
       reading = mpv_.selectSubtitleTrack(source->mpvSid);
+      if (reading)
+        last = look + 70;
     }
-    awaitPausedSubtitle(selection, reading, look + 1);
+    awaitPausedSubtitle(selection, reading, look + 1, last);
   });
 }
 
@@ -2416,6 +2420,7 @@ bool PlayerController::refuseUnexportable() {
   edits.in_seconds = trim_in_;
   edits.out_seconds = trim_out_;
   edits.audio_stream = activeAudioStream();
+  edits.program = playingProgram();
   return edits;
 }
 

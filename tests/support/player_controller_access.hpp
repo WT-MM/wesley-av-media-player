@@ -131,6 +131,21 @@ class PlayerControllerTestAccess final {
         PlayerController::OpenAttempt{attempt_id, serial, ticket.stamp, -1}};
   }
 
+  // The router hands `source`, which was playing audio track `active` of these
+  // (AudioTrackInfo::number), to mpv: the options mpv opens it with.
+  static QByteArray handOver(PlayerController &controller, const QUrl &source,
+                             const std::vector<std::uint64_t> &numbers, int active) {
+    setSource(controller, source);
+    controller.audio_tracks_.assign(numbers.size(), {});
+    for (std::size_t i = 0; i < numbers.size(); ++i)
+      controller.audio_tracks_[i].number = numbers[i];
+    controller.active_audio_track_ = active;
+    controller.initial_audio_choice_ = false;
+    if (!controller.beginRoutedFallbackOpen(source, 1, 1, 1, false, PlaybackSourceClass::BufferedLocal))
+      return "refused";
+    return MpvEngine::fileOptions(*controller.mpv_.lineage.pending_open->routed);
+  }
+
   static void observeOpenReply(PlayerController &controller, std::uint64_t id,
                                int error = 0) {
     controller.mpv_.observeOpenCommandReply(id, error);

@@ -209,6 +209,9 @@ int main(int argc, char** argv) {
     numbered.audio_stream = "i:4353";
     expect(contains(wam::buildExportProcess("ffmpeg", numbered), "0:i:4353?"),
            "a re-encode takes the audio stream it is given, by FFmpeg's name");
+    numbered.program = 2;
+    expect(contains(wam::buildExportProcess("ffmpeg", numbered), "0:p:2:V:0?"),
+           "and the picture of the program that plays");
 
 #ifdef __APPLE__
     // Runnable regression guard: neither macOS preference may request x264.

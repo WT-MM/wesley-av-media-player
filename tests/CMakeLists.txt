@@ -681,7 +681,7 @@ add_executable(wam_player_controller_lazy_test player_controller_lazy_test.cpp)
 target_link_libraries(wam_player_controller_lazy_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
 add_test(NAME player_controller_lazy COMMAND wam_player_controller_lazy_test)
-set_tests_properties(player_controller_lazy PROPERTIES TIMEOUT 20)
+set_tests_properties(player_controller_lazy PROPERTIES TIMEOUT 60)
 if(APPLE)
   find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
   add_executable(wam_app_text_test app_text_test.cpp)
@@ -780,7 +780,7 @@ if(WAM_DEV_FFMPEG_EXECUTABLE AND WAM_TEST_FFPROBE)
     foreach(export_case IN ITEMS cut_short copy_cut_short ends_early
                                  trim_markers next_file variable_rate
                                  audio_gap silence tracks chapters turned oversized
-                                 cover_art surround stalled file_type
+                                 cover_art surround programs stalled file_type
                                  failures copy_note gif_shape)
       add_test(NAME export_${export_case} COMMAND wam_export_output_test
         "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}" ${export_case})

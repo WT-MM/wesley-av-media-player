@@ -419,6 +419,10 @@ public:
   // The number of audio track `index` in the file (AudioTrackInfo::number), 0
   // when there is no such track.
   [[nodiscard]] std::uint64_t audioTrackNumber(int index) const;
+  // The playing audio track for FFmpeg (AudioTrackInfo::stream).
+  [[nodiscard]] std::string activeAudioStream() const;
+  // The program_number of the transport stream's program that plays, or 0.
+  [[nodiscard]] int playingProgram() const;
   // What the per-file memory keeps for the current file right now (the
   // window stores it on fileMemoryChanged).
   [[nodiscard]] ::wam::FileMemory fileMemory() const;
@@ -958,7 +962,7 @@ private:
   void listSubtitleSources(bool native, bool chosen, const std::function<void()> &build);
   void applySubtitleDefaultPolicy();
   void publishSubtitleText(const QString &text);
-  void awaitPausedSubtitle(quint64 selection, bool reading, int look = 1);
+  void awaitPausedSubtitle(quint64 selection, bool reading, int look = 1, int last = 70);
   // Re-evaluates the on-screen line for the current position. Only the native
   // route needs this; on the compatibility route mpv pushes the text instead.
   void updateSubtitleForPosition();
@@ -1185,8 +1189,10 @@ private:
     bool operator==(const AudioTrackEntry &) const = default;
   };
   std::vector<AudioTrackEntry> audio_tracks_;
-  [[nodiscard]] std::string activeAudioStream() const;
   int active_audio_track_ = -1;
+  // Its audio tracks, and mpv's own numbers for them in the same order.
+  [[nodiscard]] std::pair<std::vector<AudioTrackInfo>, std::vector<std::int64_t>> mpvAudio() const;
+  void selectHandedOverAudio() override;
   // A native audio-track re-open in flight: what was asked for, and where
   // and how the file was playing.
   struct AudioSwitch {
@@ -1195,7 +1201,7 @@ private:
     double position = 0.0;
     bool paused = false;
   };
-  // The track that played when mpv took the file over, until mpv lists its own.
+  // The track mpv is to go on with.
   std::optional<AudioSwitch> handed_over_audio_;
   void clearTrackSwitchPicture();
   QString track_switch_picture_;
