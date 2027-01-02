@@ -87,6 +87,7 @@ struct Run {
     std::set<std::uint64_t> made;
   };
   std::optional<Job> job{};  // the caption job that runs
+  std::optional<std::string> translating{};  // the file whose translation runs and was not told to end
   std::optional<TrackKey> text_chosen{};  // by hand, in this file
   std::optional<bool> asked{};  // where to put an export (false) or captions (true)
   std::string awaited{};  // what the last OpenEntry asked for
@@ -170,7 +171,7 @@ struct Run {
           if (before.file->entry != 0 && each.entry > before.file->entry) {
             read.reset(), listed.reset();
             if (job && job->source == before.file->source.name) job.reset();  // captions of another video now
-            need(before.job != JobKind::Translation || core.said<effect::CancelJob>(), "65: the translation of another video goes on");
+            if (translating == before.file->source.name) need(core.said<effect::CancelJob>(), "65: the translation of another video goes on");
           }
           if (each.facts.engine == Engine::Native) listed.reset();
         }
@@ -246,6 +247,8 @@ struct Run {
         need(now.file->text == before.file->text, "41: chosen subtitles are gone with a new list");
       if (std::holds_alternative<event::ChooseText>(event.value) || std::holds_alternative<event::ToggleText>(event.value) || std::holds_alternative<event::AddText>(event.value)) text_chosen = now.file->text;
     }
+    if (const auto* start = core.said<effect::StartTranslation>()) translating = start->order.source.name;
+    if (core.said<effect::CancelJob>() || !now.job) translating.reset();
     if (const auto* start = core.said<effect::StartCaptions>()) job = Job{start->job, start->track, start->translated.value_or(0), start->order.source.name, {}};
     if (job && now.file && now.file->source.name == job->source)
       for (const std::uint64_t made : job->made)
