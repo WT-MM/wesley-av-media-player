@@ -2031,16 +2031,17 @@ elif case == 'rotationmemory':
                                 WAM_TEST_SCREENSHOT_DIR=shots)
             check(all(t['native'] == (route == 'native') for t in turns(reports)), f'{route}: plays there')
             return reports, sorted(shots.glob('*.png'))
-        # Turned by hand, preference off.
-        by_hand, shot = go('by-hand', 'action:0:rotateRight@1,action:0:flipHorizontal@1,' + look + opened, 0)
-        turned, again = turns(by_hand)
-        check(turned['rotation'] == 90 and turned['fliph'] == 1 and turned['size'] == '180x320', f'{route}: turned by hand: {turned}')
+        # Preference off: opened again it is upright.
+        again = turns(go('again', 'action:0:rotateRight@1,action:0:flipHorizontal@1,' + opened, 0)[0])[0]
         check((again['rotation'], again['fliph'], again['size']) == (0, 0, '320x180'), f'{route}: opened again it is upright: {again}')
-        check(not [l for l in state.read_text().splitlines() if l.startswith('rotation ')], f'{route}: and nothing is kept of it')
-        # Preference on: turn it, then find it so in a new launch.
-        go('turn', 'action:0:rotateRight@1,action:0:flipHorizontal@1,videotransform:0@300,', 1)
-        check([l for l in state.read_text().splitlines() if l.startswith('rotation ')] == [f'rotation "{clip}" 90 1 0'], f'{route}: filed')
-        back, shot_back = go('back', look + opened + 'action:0:resetTransform@1,' + opened)
+        by_hand, shot = go('by-hand', 'videotransform:0@1,action:0:rotateRight@1,action:0:flipHorizontal@1,' + look)
+        fresh, turned = turns(by_hand)
+        check(fresh['rotation'] == 0 and fresh['fliph'] == 0, f'{route}: and so it is in a new launch: {fresh}')
+        check(turned['rotation'] == 90 and turned['fliph'] == 1 and turned['size'] == '180x320', f'{route}: turned by hand: {turned}')
+        filed = [l for l in state.read_text().splitlines() if l.startswith('rotation ')]
+        check(filed == [f'rotation "{clip}" 90 1 0'], f'{route}: how it was turned is filed all the same: {filed}')
+        # Preference on: a new launch finds it turned.
+        back, shot_back = go('back', look + opened + 'action:0:resetTransform@1,' + opened, 1)
         restored, same_window, upright = turns(back)
         check(orientation(restored) == orientation(turned) == orientation(same_window),
               f'{route}: comes back as it was turned: {orientation(turned)} {orientation(restored)} {orientation(same_window)}')
