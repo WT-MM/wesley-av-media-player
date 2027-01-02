@@ -537,6 +537,15 @@ elif case == 'fonts':
     seen = of(reports, 'test_fonts')[-1]
     print(seen, flush=True)
     check(seen['texts'] > 100 and not seen['plain'], f'Every text has the lighter weight: {seen}')
+elif case == 'mpvpace':
+    # mpv hands a picture over long before it is due. The interface once waited for
+    # it, and moved at the film's rate: 33 ms from one redraw to the next here.
+    _, reports, _ = run(case, fallback, 'await:0:settled@1,controls:0:1@500,layout:0@300,frames:0@1,'
+                        'drag:0:transport:0.01:0.1:2000@1,frames:0@2200,layout:0@1', ms=8000, WAM_TEST_GEOMETRY='800x450+2400+1000')
+    check(len({bar['x'] for bar in layout(reports, 'transport')}) == 2, 'The bar follows the pointer')
+    gaps = sorted(us / 1000 for us in of(reports, 'test_frames')[-1]['gap'][1:])
+    print(f'{len(gaps)} redraws, {gaps[len(gaps) // 2]:.1f} ms apart', flush=True)
+    check(len(gaps) > 60 and gaps[len(gaps) // 2] < 25, 'The controls move smoothly over an mpv picture')
 elif case == 'idle':
     # Qt's own display link would wake the process at every refresh.
     ledger = lambda reports: of(reports, 'test_ledger')

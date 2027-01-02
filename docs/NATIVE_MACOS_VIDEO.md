@@ -65,7 +65,10 @@ GPU, and only the rectangles that change are drawn again.
 
 mpv still renders with OpenGL, into IOSurfaces that a layer of its own shows
 (`src/qt/macos/mpv_surface.mm`), so that memory is used only while mpv plays. The
-layer sits where the native route's display layer does.
+layer sits where the native route's display layer does. mpv hands a picture over
+up to 50 ms before it is due and would wait for that time on the GUI thread, so
+WAM takes the picture at once (`MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME` is 0) and
+shows it with a timer.
 
 Redraws are paced by `src/qt/macos/frame_pacer.mm`, whose display link runs only
 while something moves. Qt's own runs for as long as a window can be seen.

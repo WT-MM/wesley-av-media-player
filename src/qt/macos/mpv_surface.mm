@@ -15,8 +15,10 @@
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QQuickWindow>
+#include <QTimer>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <utility>
 #include <vector>
@@ -46,8 +48,10 @@ struct Buffer {
 };
 
 // The one on screen, the one the window server may still be reading, and the
-// one being drawn.
+// one being drawn or waiting for its time.
 constexpr std::size_t kBuffers = 3;
+// More than mpv ever draws ahead (its video-timing-offset is 50 ms).
+constexpr std::chrono::milliseconds kLongestWait{100};
 
 }  // namespace
 
@@ -56,13 +60,30 @@ struct MpvSurface::Impl {
   QOffscreenSurface offscreen;
   QOpenGLContext context;
   WAMMpvHostView* host{nil};
-  std::vector<Buffer> buffers;  // oldest first; the last one is on screen
+  std::vector<Buffer> buffers;  // oldest first
+  QTimer due;  // while it runs, the last one waits for its time
   int width{0};
   int height{0};
   NSColorSpace* colors{nil};
   bool drawing{false};
 
+  // The buffer on screen, or null.
+  const Buffer* shown() const {
+    const std::size_t count = buffers.size() - (due.isActive() ? 1 : 0);
+    return count > 0 ? &buffers[count - 1] : nullptr;
+  }
+
+  void show() {
+    due.stop();
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    host.layer.contentsScale = host.window.backingScaleFactor;
+    host.layer.contents = (__bridge id)buffers.back().surface;
+    [CATransaction commit];
+  }
+
   void dropBuffers() {
+    due.stop();
     for (const Buffer& buffer : buffers) {
       glDeleteFramebuffers(1, &buffer.framebuffer);
       glDeleteTextures(1, &buffer.texture);
@@ -71,7 +92,8 @@ struct MpvSurface::Impl {
     buffers.clear();
   }
 
-  // A buffer of the current size nobody is reading, moved to the end.
+  // A buffer of the current size nobody is reading, moved to the end, which is
+  // on screen until then.
   Buffer* next() {
     for (std::size_t i = 0; i + 1 < buffers.size(); ++i) {
       if (IOSurfaceIsInUse(buffers[i].surface)) continue;
@@ -155,6 +177,9 @@ std::unique_ptr<MpvSurface> MpvSurface::create(
     return nullptr;
   host.resized = ^{ resized(); };
   impl->host = host;
+  impl->due.setSingleShot(true);
+  impl->due.setTimerType(Qt::PreciseTimer);
+  QObject::connect(&impl->due, &QTimer::timeout, &impl->due, [it = impl.get()] { it->show(); });
   impl->context.doneCurrent();
   return std::unique_ptr<MpvSurface>(new MpvSurface(std::move(impl)));
 }
@@ -177,7 +202,6 @@ void MpvSurface::draw() {
   // mpv's first render delivers queued work that can ask for another.
   if (std::exchange(impl_->drawing, true)) return;
   @autoreleasepool {
-    CALayer* layer = impl_->host.layer;
     const CGFloat scale = impl_->host.window.backingScaleFactor;
     const NSSize size = impl_->host.bounds.size;
     const int width = static_cast<int>(std::lround(size.width * scale));
@@ -189,18 +213,22 @@ void MpvSurface::draw() {
         impl_->width = width;
         impl_->height = height;
         impl_->colors = colors;
+      } else if (impl_->due.isActive()) {
+        // mpv hands over a picture only when the one before it is due.
+        impl_->show();
       }
       // Before a buffer is taken: a context that cannot be made shows nothing.
       if (impl_->core->ensureRenderContext()) {
         if (const Buffer* buffer = impl_->next()) {
           // Row 0 of an IOSurface is its top line, so nothing is flipped.
-          impl_->core->render(static_cast<int>(buffer->framebuffer), width, height, false);
+          std::chrono::microseconds early{0};
+          impl_->core->render(static_cast<int>(buffer->framebuffer), width, height, false, &early);
           glFlush();
-          [CATransaction begin];
-          [CATransaction setDisableActions:YES];
-          layer.contentsScale = scale;
-          layer.contents = (__bridge id)buffer->surface;
-          [CATransaction commit];
+          // Waiting inside mpv would hold up the whole interface, which then
+          // moved at the film's rate.
+          const auto wait = std::chrono::round<std::chrono::milliseconds>(early);
+          if (wait.count() > 0 && wait < kLongestWait) impl_->due.start(wait);
+          else impl_->show();
         }
       }
       // Left current, it would pass for the context of a window that has none.
@@ -211,12 +239,13 @@ void MpvSurface::draw() {
 }
 
 bool MpvSurface::showing() const noexcept {
-  return !impl_->buffers.empty();
+  return impl_->shown() != nullptr;
 }
 
 QImage MpvSurface::picture() const {
-  if (!showing()) return {};
-  IOSurfaceRef surface = impl_->buffers.back().surface;
+  const Buffer* buffer = impl_->shown();
+  if (buffer == nullptr) return {};
+  IOSurfaceRef surface = buffer->surface;
   if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, nullptr) != kIOReturnSuccess) return {};
   const QImage picture = QImage(static_cast<const uchar*>(IOSurfaceGetBaseAddress(surface)),
                                 impl_->width, impl_->height,
