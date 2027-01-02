@@ -156,8 +156,9 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
     answer to an older one.
 20. Here is: the drag's target, else the waiting seek's, else, while opening, where
     it will start, else what the engine last said. A waiting step does not move it. Once it
-    has ended it is where `Ended` says, whatever the last `At` was. `Length` changes the
-    end and nothing else, except that here is never beyond it.
+    has ended it is where `Ended` says, whatever the last `At` was. If that is no
+    number it has ended where it is. `Length` changes the end and nothing else, except that
+    here is never beyond it, nor the picture of a drag.
 21. `Step` while playing only pauses. Otherwise it is sent, also at the end, and takes
     the place of a waiting seek. While opening it only pauses. [B034]
 22. The first `Drag` begins a drag. One `Preview` is out at a time, also from one drag
