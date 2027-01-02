@@ -596,15 +596,14 @@ void waitForStage(wam::CaptionService &service, wam::CaptionStage stage) {
 
 } // namespace
 
-// Time asleep is not a stall. Nothing here can put the Mac to sleep, but one
-// that has slept since it started has clocks that disagree (one that has not,
-// such as a CI runner, cannot tell).
-void watchdogIgnoresSleep() {
-#ifdef __APPLE__
-  const std::chrono::nanoseconds awake(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-  expect(wam::detail::captionWatchdogNow() - awake < 1s,
-         "the stall watchdog must not count time asleep");
-#endif
+// Nobody is stuck for having said nothing while WAM was paused or the computer
+// slept: only time that was watched counts.
+void pausesDoNotCount() {
+  wam::Patience patience(1s);
+  expect(!patience.over(), "over at once");
+  std::this_thread::sleep_for(wam::kUnwatched + 500ms);
+  expect(!patience.over(), "a pause of the whole app was counted");
+  expect(waitUntil([&] { return patience.over(); }, 20s), "and then it is never over");
 }
 
 int main(int argc, char **argv) {
@@ -613,7 +612,7 @@ int main(int argc, char **argv) {
     return fake_result;
 
   try {
-    watchdogIgnoresSleep();
+    pausesDoNotCount();
     TestDirectory temporary(fs::temp_directory_path());
     const fs::path this_executable = fs::weakly_canonical(argv[0]);
     const auto fake_ffmpeg =
