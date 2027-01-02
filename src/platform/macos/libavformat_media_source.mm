@@ -63,6 +63,7 @@ struct Index {
   MediaTime picture{0, 1}, sound{0, 1};  // when the last of each decodes
   bool hasPicture{}, hasSound{};
   std::string fault;                     // what ended the scan before the file's end
+  bool startsOver{};                     // and is wrong with all of it, not from there on
 
   Index() { raps.reserve(kMaximumRaps); }
 
@@ -95,7 +96,7 @@ struct Index {
   reach(MediaTime time, CancellationToken cancellation, std::string &error) {
     if (complete.load(std::memory_order_acquire)) return std::unique_lock<std::mutex>{};
     std::unique_lock lock(mutex);
-    while (!knows(time)) {
+    while (startsOver || !knows(time)) {
       if (!fault.empty()) {
         error = fault;
         return std::nullopt;
@@ -426,10 +427,12 @@ bool appendAac(AacPacketTimeline &timeline, const LibavformatCursor::Packet &pac
   return false;
 }
 // An FLV's scan from where the open left it to the end of the file, by the
-// rules of the open. What breaks them ends playback when it gets there.
+// rules of the open. What breaks them ends playback when it gets there; times
+// that start over end it at once, for then the length is wrong as well.
 struct FurtherScan {
   std::shared_ptr<Index> index;
   LibavformatCursor cursor;
+  MediaTime end{};
   std::optional<unsigned> video, audio;
   MediaTrackDescriptor audioTrack;
   MediaTime audioOrigin{}, audioQuantum{};
@@ -463,6 +466,7 @@ struct FurtherScan {
           error = "LibavformatIndexScanLimit";
         cursor.addFragments(*index->fragments);
         index->fault = error;
+        index->startsOver = error == LibavformatCursor::kTimesStartOver;
         if (ended && error.empty()) index->complete.store(true, std::memory_order_release);
         index->grown.notify_all();
       }
@@ -477,6 +481,11 @@ private:
   bool add(LibavformatCursor::Packet &packet, std::string &error) {
     const bool isAudio = audio && packet.stream == *audio;
     if (!admissible(packet, isAudio, false, limits, error)) return false;
+    // No tag is later than the last, or the last is not of this recording.
+    if (compareMediaTime(isAudio ? packet.pts : packet.dts, end) == MediaTimeOrder::Greater) {
+      error = LibavformatCursor::kTimesStartOver;
+      return false;
+    }
     if (!isAudio) {
       index->picture = packet.dts;
       return !packet.key || index->addRap(packet.pts, error);
@@ -1057,7 +1066,7 @@ struct LibavformatMediaSource::Impl final
   else {
     index.fragments = reader->cursor.fragmentsSoFar();
     index.stated = reader->cursor.statedKeyPictures();
-    further = std::make_unique<FurtherScan>(FurtherScan{context->index, std::move(reader->cursor),
+    further = std::make_unique<FurtherScan>(FurtherScan{context->index, std::move(reader->cursor), end,
         audioOnly ? std::nullopt : video, audio, audioTrack, audioOrigin, context->audioQuantum,
         audioPackets, audioFrames, audioTail, options.limits});
     further->cursor.continueAlone({context->index.get(), [](const void* index) noexcept {

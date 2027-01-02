@@ -251,6 +251,10 @@ void everyReasonHasItsName() {
   EXPECT(reason([](Made& m) { m.picture(40, false, -20, 50); }) == Status::End);
   EXPECT(reason([](Made& m) { m.picture(0, false, 0, 50); }) == Status::DecodeOrder);
   EXPECT(reason([](Made& m) { m.sound(0, 50); }) == Status::DecodeOrder);
+  // As a recorder goes on after a break: configurations first, all from zero.
+  EXPECT(reason([](Made& m) { m.picture(4000, true, 0, 50); m.picture(0, true, 0, 30, 0); }) == Status::TimesStartOver);
+  EXPECT(reason([](Made& m) { m.sound(4000, 50); m.sound(0, 5, 0); }) == Status::TimesStartOver);
+  EXPECT(reason([](Made& m) { m.sound(4000, 50); m.sound(0, 50); }) == Status::TimesStartOver);
   EXPECT(reason([](Made& m) { m.tag(0x29, 40, Bytes(8), 0); }) == Status::Protected);
   EXPECT(reason([](Made& m) { m.tag(4, 40, Bytes(8), 0); }) == Status::UnknownBox);
   EXPECT(reason([](Made& m) { m.tag(18, 40, Bytes(8), 0); }) == Status::End);

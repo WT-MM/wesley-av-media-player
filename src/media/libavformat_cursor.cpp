@@ -647,6 +647,10 @@ LibavformatCursor::Read LibavformatCursor::readTables(Packet &out, std::string &
       return Read::Cancelled;
     error = s.readFault();
     return Read::Failed;
+  case fmp4::Status::TimesStartOver:
+    s.failUnfit(error);  // it may be one wrong time, which libavformat bears
+    error = kTimesStartOver;
+    return Read::Failed;
   default: s.failUnfit(error); return Read::Failed;
   }
   if (sample.size > kPacketBytes) {
@@ -857,7 +861,10 @@ bool LibavformatCursor::readEnds(MediaTime &pictureEnd, MediaTime &lastSound) {
       return false;
     (lane.audio ? lastSound : pictureEnd) = *time;
   }
-  return true;
+  // The length that a finished recording states. Where the last tags are far from
+  // it, others were added since. (Without one libavformat asks the last tag.)
+  const auto stated = impl_->format->duration / (AV_TIME_BASE / 1000);
+  return stated <= 0 || std::abs(std::max(ends.picture, ends.sound) - stated) < 2'000;
 }
 std::unique_ptr<const LibavformatCursor::Fragments> LibavformatCursor::statedKeyPictures() const {
   const auto &s = *impl_;

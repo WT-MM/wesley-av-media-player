@@ -61,6 +61,9 @@ public:
     std::span<const std::byte> extradata{};
   };
   enum class Read { Packet, End, Cancelled, Failed };
+  // The error of an FLV whose recorder went on after a break: its times start
+  // over, and no length, end or place in it is true of the whole.
+  static constexpr const char *kTimesStartOver = "LibavformatTimesStartOver";
   static std::string runtimeFailure();
   // The bundled library version and required demuxers, as built.
   static std::string runtimeDescription();

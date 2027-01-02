@@ -79,6 +79,9 @@ struct Tag {
   return Status::Ok;
 }
 
+// More than a tag out of its place.
+bool startsOver(std::int64_t time, std::int64_t last) noexcept { return last - time > kMilliseconds; }
+
 }  // namespace
 
 Walk::Walk(Window& window, std::uint64_t begin, std::uint64_t end, std::span<const Kind> lanes,
@@ -123,11 +126,14 @@ Status Walk::next(Sample& sample, CancellationToken cancellation) noexcept {
     if (found == lanes.end()) continue;
     const auto lane = static_cast<std::size_t>(found - lanes.begin());
     if (tag.content == Content::Configuration) {
-      // The one before the first sample is the one the file was opened with.
-      if (at_.last[lane] != INT64_MIN) return Status::SampleDescription;
-      continue;
+      // The one before the first sample is the one the file was opened with. A
+      // recorder that starts its times over begins with another.
+      if (at_.last[lane] == INT64_MIN) continue;
+      return startsOver(tag.time, at_.last[lane]) ? Status::TimesStartOver : Status::SampleDescription;
     }
-    if (tag.time <= at_.last[lane]) return Status::DecodeOrder;
+    if (tag.time <= at_.last[lane]) {
+      return startsOver(tag.time, at_.last[lane]) ? Status::TimesStartOver : Status::DecodeOrder;
+    }
     // To libavformat another format is another stream, even if it is all AAC.
     if (tag.kind == Kind::Aac) {
       if (at_.soundFormat != 0 && tag.soundFormat != at_.soundFormat) return Status::SampleDescription;

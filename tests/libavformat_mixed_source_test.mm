@@ -5,6 +5,7 @@
 #include <string>
 #include "support/expect.hpp"
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <dlfcn.h>
@@ -175,6 +176,49 @@ int flvOpensBeforeItIsRead(const std::filesystem::path& path) {
     EXPECT(!played.error.empty() && played.last>3.5 && played.last<4.1);
   }
   std::filesystem::remove(broken);
+  // A recorder that went on after a break starts its times over. Nothing that the
+  // end or the start says is true of such a file, so it must not play on until the
+  // break is there. The length the first part was given tells it at the open; if
+  // it has none, the scan does within moments.
+  std::ifstream first(path,std::ios::binary);
+  bytes.assign(std::istreambuf_iterator<char>(first),{});
+  std::vector<std::size_t> tags;
+  for(std::size_t at=13;at+15<=bytes.size();at+=number(at+1)+15)tags.push_back(at);
+  const std::string key{"duration"};
+  auto named=std::search(bytes.begin(),bytes.end(),key.begin(),key.end());
+  REQUIRE(named!=bytes.end());
+  const auto half=std::ptrdiff_t(tags[tags.size()/2]),begin=std::ptrdiff_t(tags[1]);
+  const auto lengthAt=named+std::ptrdiff_t(key.size())+1;  // a type, then eight bytes
+  for(const bool longFirst:{true,false}) for(const bool knowsItsLength:{true,false}) {
+    *named=knowsItsLength?'d':'x';
+    const auto length=std::bit_cast<std::uint64_t>(double(number(tags[longFirst?tags.size()-1:tags.size()/2]+4))/1000);
+    for(int i=0;i<8;++i)lengthAt[i]=char(length>>(56-8*i));
+    std::vector<char> twice(bytes.begin(),longFirst?bytes.end():bytes.begin()+half);
+    twice.insert(twice.end(),bytes.begin()+begin,longFirst?bytes.begin()+half:bytes.end());
+    const auto restarted=path.parent_path()/("restarted-"+std::to_string(getpid())+".flv");
+    std::ofstream(restarted,std::ios::binary).write(twice.data(),std::streamsize(twice.size()));
+    diskIsSlow=!knowsItsLength;  // or the scan is through before the open is
+    auto source=wam::macos::createRoutedMediaSource();
+    REQUIRE(source->armOperation(1));
+    opened=source->openLocalFile(restarted,{},1);
+    const bool ready=opened.status==MediaSourceOpenStatus::Ready;
+    EXPECT(ready!=knowsItsLength);
+    diskIsSlow=false;
+    Played played;
+    if(ready) {
+      // As fast as it is watched, or nearly.
+      while(played.error.empty() && played.last<3) {
+        played=playUntil(*source,1,played.last+0.01);
+        std::this_thread::sleep_for(10ms);
+      }
+      EXPECT(!played.error.empty());
+      REQUIRE(source->armOperation(2));
+      EXPECT(!source->seek({2,{1,1},MediaSeekMode::Accurate}).accepted);
+    }
+    std::printf("%s part first, %s: %s %s\n",longFirst?"long":"short",knowsItsLength?"with a length":"without one",
+                ready?("failed after "+std::to_string(played.last)+" s").c_str():"refused",opened.error.c_str());
+    std::filesystem::remove(restarted);
+  }
   // The file's own list of key pictures spares a preview the wait, if it is right.
   const auto listed=path.parent_path()/"dense-listed.flv";
   {
