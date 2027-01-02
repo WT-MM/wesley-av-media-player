@@ -10,7 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
-#include <mutex>
+#include "qt/file_work.hpp"
 #include <optional>
 #include <string>
 #include <vector>
@@ -52,6 +52,9 @@ inline constexpr std::size_t kMaximumAudioTracks = 64;
 // Lower ranks are better. ISO 639-1 and both ISO 639-2 spellings match
 // regional UI locales (for example, fre and fr-CA).
 int trackLanguageRank(const QString &language, const QStringList &uiLanguages);
+// The caption language a tag names, as a kCaptionLanguages code: "es" for
+// "spa", "es" or "es-MX". Empty when the captioner does not know it.
+[[nodiscard]] QString captionLanguageFromTag(const QString &tag);
 // The menu label: "Track 2: Commentary (English) — AC-3 5.1". Language is
 // an ISO 639 code ("eng", "fr", "und"); every part but the number is
 // optional. Text is sanitized (control characters dropped, capped).
@@ -86,13 +89,8 @@ private:
 
   std::vector<AudioTrackInfo> tracks_;
   bool ready_ = false;
-  struct Owner {
-    std::mutex mutex;
-    AudioTrackList *object = nullptr;
-  };
-  std::shared_ptr<Owner> owner_;
+  LatestFileRead read_;
   std::shared_ptr<std::atomic<bool>> cancel_;
-  std::uint64_t generation_ = 0;
 };
 
 } // namespace wam::qt

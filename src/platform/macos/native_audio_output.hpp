@@ -67,6 +67,9 @@ struct NativeAudioOutputConfiguration {
   // frames. See NativeAudioRenderCore::activate(). Default-constructed for
   // every source that declares none.
   media::NativeAudioDeclaredSilence declaredSilence{};
+  // 0 is the default output unit, which follows the system's default device;
+  // anything else is a HAL output unit bound to that device for its lifetime.
+  AudioDeviceID outputDevice{0};
 };
 
 using NativeAudioOutputWake = void (*)(void *context) noexcept;
@@ -108,15 +111,6 @@ struct NativeAudioOutputWakeSeam {
   }
   return false;
 }
-
-// The output device every NativeAudioOutput configured after this call binds
-// to: 0 (the default) is the system default output unit, which follows the
-// system's default device; anything else is a HAL output unit bound to that
-// AudioDeviceID (kAudioOutputUnitProperty_CurrentDevice). Process-wide, as
-// the app's device choice is; read once per configure(), so a running output
-// keeps the device it was configured with.
-void setNativeAudioOutputDevice(AudioDeviceID device) noexcept;
-[[nodiscard]] AudioDeviceID nativeAudioOutputDevice() noexcept;
 
 // Every entry of an injected AudioUnit call table must be present.
 [[nodiscard]] inline bool validNativeAudioUnitCallTable(
@@ -366,6 +360,13 @@ class NativeAudioOutput final
   static_assert(kDeviceBufferFrames * kMaximumRateNumerator *
                     kRingDevicePeriodsOfHeadroom <=
                 kGuaranteedRingFrames);
+  // Free slabs it takes to wake the producer, so that one wake refills several:
+  // 12 wakes a second for 48 kHz AAC in place of 47. At the fastest rate one
+  // device period already frees this many, so there the producer is rearmed as
+  // early as it ever was.
+  static constexpr std::uint32_t kRefillBatchSlabs = 4;
+  static_assert(kRefillBatchSlabs * media::NativePcmRing::kMinimumFramesPerPublishedSlab <=
+                kDeviceBufferFrames * kMaximumRateNumerator);
   // The guaranteed occupancy can never exceed the storage that backs it.
   static_assert(kGuaranteedRingFrames <=
                 static_cast<std::uint32_t>(media::NativePcmRing::kSlabCount) *

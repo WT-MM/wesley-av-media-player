@@ -10,6 +10,7 @@
 #include <QUrl>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -60,18 +61,17 @@ public:
 
   // The one statement of "the native engine owns this window's transport".
   [[nodiscard]] virtual bool nativeOwnsTransport() const noexcept = 0;
-  // True while the native engine owns transport AND presents on the layer
-  // route, where the frame never passes through the Qt scene.
-  [[nodiscard]] virtual bool presentsOutsideScene() const noexcept = 0;
   [[nodiscard]] virtual bool needsFallbackRenderContext() const noexcept = 0;
   [[nodiscard]] virtual bool acceptsFallbackPlaybackEvents() const noexcept = 0;
   [[nodiscard]] virtual QString
   playbackFailureText(const QString &fallback) const = 0;
   // Save/Copy Screenshot, on demand only: the newest frame the native video
   // output admitted for display (exactly the frame on screen while paused),
-  // as an sRGB image at the display size. Null, with `why` set, when there is
-  // none to give.
-  [[nodiscard]] virtual QImage captureVideoFrame(QString *why) = 0;
+  // as an sRGB image at the display size. The frame is taken now; the returned
+  // task does the slow conversion and runs on any thread. Empty, or a null
+  // image, with `why` set when there is none to give.
+  using VideoFrameTask = std::function<QImage(QString *why)>;
+  [[nodiscard]] virtual VideoFrameTask captureVideoFrame(QString *why) = 0;
   // Media Info: the native session's descriptor while native owns transport,
   // else null.
   [[nodiscard]] virtual std::shared_ptr<const media::MediaSourceDescriptor>
@@ -82,10 +82,10 @@ public:
   // The native route's audio track inventory reader (a stateless function,
   // safe on any thread); null when this build cannot list tracks.
   [[nodiscard]] virtual AudioTrackProbe audioTrackProbe() const noexcept = 0;
-  // The CoreAudio device every native session opened from now on binds its
-  // output to (0: the system default output). Process-wide; a session
-  // already running keeps its device.
-  virtual void setAudioOutputDevice(std::uint32_t device) noexcept = 0;
+  // The output device the current native session took when it was prepared
+  // (PlayerController::nativeOutput() at that moment) and keeps.
+  using OutputDevice = ::wam::media::native_playback::OutputDevice;
+  [[nodiscard]] virtual OutputDevice sessionOutput() const noexcept = 0;
   virtual void attachSurface(MpvVideoItem *item) noexcept = 0;
   virtual void detachSurface(MpvVideoItem *item) noexcept = 0;
 

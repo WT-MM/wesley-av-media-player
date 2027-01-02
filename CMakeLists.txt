@@ -125,8 +125,15 @@ include(cmake/CaptionBackend.cmake)
 add_library(wam_app_core STATIC
   src/jobs.cpp
   src/jobs.hpp
+  src/job_records.cpp
+  src/job_records.hpp
+  src/keep_awake.hpp
   src/caption_service.cpp
   src/caption_service.hpp
+  src/translation/cue_translation.cpp
+  src/translation/cue_translation.hpp
+  src/translation/apple_translator.cpp
+  src/translation/apple_translator.hpp
   src/state_store.cpp
   src/state_store.hpp
   src/qt/scroll_gesture.cpp
@@ -143,6 +150,10 @@ else()
   target_compile_options(wam_app_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 target_link_libraries(wam_app_core PUBLIC wam_caption_runtime)
+if(APPLE)
+  # IOPMAssertion (keep_awake.hpp).
+  target_link_libraries(wam_app_core PUBLIC "-framework IOKit" "-framework CoreFoundation")
+endif()
 
 include(cmake/NativeTargets.cmake)
 if(APPLE)
@@ -161,6 +172,12 @@ if(BUILD_TESTING OR WAMKIT_ENABLE_TEST_SUPPORT)
 endif()
 if(BUILD_TESTING)
   add_subdirectory(tests)
+endif()
+# libFuzzer harnesses (docs/FUZZING.md). Needs a clang with libFuzzer and the
+# sanitizer flags tests/fuzz/build.sh passes; normal builds never see it.
+option(WAM_BUILD_FUZZERS "Build the libFuzzer harnesses in tests/fuzz" OFF)
+if(WAM_BUILD_FUZZERS)
+  add_subdirectory(tests/fuzz)
 endif()
 if(APPLE AND WAM_BUILD_WAMKIT)
   add_subdirectory(src/wamkit)

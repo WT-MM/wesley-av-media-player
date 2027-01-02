@@ -316,8 +316,8 @@ class ProductionPreviewGeneration final
         reader_ = reader;
         output_ = output;
       }
-      if (cancelled_.load(std::memory_order_acquire)) {
-        [reader cancelReading];
+      const ReaderUse use(*this);
+      if (!use) {
         result.status = NativePreviewStatus::Cancelled;
         return result;
       }
@@ -352,6 +352,11 @@ class ProductionPreviewGeneration final
         result.error = "preview reader is not started";
         return result;
       }
+      const ReaderUse use(*this);
+      if (!use) {
+        result.status = AVFoundationPreviewSampleStatus::Cancelled;
+        return result;
+      }
       auto sample = copyNextTrackSample(output, cancelled_);
       if (!sample) {
         result.error = "AVFoundation output produced only media-free markers";
@@ -379,24 +384,57 @@ class ProductionPreviewGeneration final
 
   void cancel() noexcept override {
     try {
-      cancelled_.store(true, std::memory_order_release);
       @autoreleasepool {
-        AVAssetReader* reader = nil;
+        AVAssetReader* idle = nil;
         {
           std::lock_guard lock(objectsMutex_);
-          reader = reader_;
+          cancelled_.store(true, std::memory_order_release);
+          if (!reading_) idle = reader_;
         }
-        [reader cancelReading];
+        [idle cancelReading];
       }
     } catch (...) {
     }
   }
 
  private:
+  // Held by the owner while it starts the reader or copies a sample; false if
+  // the generation was cancelled first. AVAssetReader forbids cancelReading
+  // during either: it frees the semaphore a copy waits on. cancel() may come
+  // from any thread and must not wait for a slow read, so it leaves a reader in
+  // use alone, and the owner cancels it here when done.
+  class ReaderUse final {
+   public:
+    explicit ReaderUse(ProductionPreviewGeneration& generation)
+        : generation_(generation) {
+      std::lock_guard lock(generation_.objectsMutex_);
+      generation_.reading_ = !generation_.cancelled_.load(std::memory_order_relaxed);
+      admitted_ = generation_.reading_;
+    }
+    ~ReaderUse() {
+      if (!admitted_) return;
+      AVAssetReader* abandoned = nil;
+      {
+        std::lock_guard lock(generation_.objectsMutex_);
+        generation_.reading_ = false;
+        if (generation_.cancelled_.load(std::memory_order_relaxed)) abandoned = generation_.reader_;
+      }
+      [abandoned cancelReading];
+    }
+    ReaderUse(const ReaderUse&) = delete;
+    ReaderUse& operator=(const ReaderUse&) = delete;
+    explicit operator bool() const noexcept { return admitted_; }
+
+   private:
+    ProductionPreviewGeneration& generation_;
+    bool admitted_{false};
+  };
+
   std::shared_ptr<ProductionAssetContext> context_;
   NativePreviewRequest request_;
   std::atomic<bool> cancelled_{false};
   std::mutex objectsMutex_;
+  bool reading_{false};
   __strong AVAssetReader* reader_{nil};
   __strong AVAssetReaderTrackOutput* output_{nil};
 };

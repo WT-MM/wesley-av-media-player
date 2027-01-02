@@ -11,7 +11,7 @@ REQUESTED_APP_PATH="${1:-build/WAM.app}"
 FINAL_APP_PATH="${REQUESTED_APP_PATH:A}"
 APP_PATH="$FINAL_APP_PATH"
 WHISPER_SOURCE="${2:-build/runtime/whisper-cli}"
-MODEL_SOURCE="${3:-$APP_PATH/Contents/Resources/models/ggml-base.en.bin}"
+MODEL_SOURCE="${3:-$APP_PATH/Contents/Resources/models/ggml-base.bin}"
 EXECUTABLE="$APP_PATH/Contents/MacOS/WAM"
 FRAMEWORKS="$APP_PATH/Contents/Frameworks"
 PLUGINS="$APP_PATH/Contents/PlugIns"
@@ -911,11 +911,11 @@ else
   print -u2 "Build it with scripts/build_whisper.sh before packaging"
   return 1
 fi
-if [[ -s "$MODEL_SOURCE" && "${MODEL_SOURCE:A}" != "${MODELS:A}/ggml-base.en.bin" ]]; then
-  cp -f "$MODEL_SOURCE" "$MODELS/ggml-base.en.bin" || return 1
+if [[ -s "$MODEL_SOURCE" && "${MODEL_SOURCE:A}" != "${MODELS:A}/ggml-base.bin" ]]; then
+  cp -f "$MODEL_SOURCE" "$MODELS/ggml-base.bin" || return 1
 fi
 if [[ ! -x "$TOOLS/ffmpeg" || ! -x "$TOOLS/whisper-cli" ||
-      ! -s "$MODELS/ggml-base.en.bin" ]]; then
+      ! -s "$MODELS/ggml-base.bin" ]]; then
   print -u2 "Standalone package is missing FFmpeg, whisper-cli, or the caption model"
   return 1
 fi
@@ -1240,6 +1240,110 @@ for owned_name in "${OWNED[@]}"; do
   print -r -- "$owned_name" >> "$MEDIA_MANIFEST" || return 1
 done
 
+# Qt's deployment copies every QML module its scanner can reach, which takes in
+# all the Controls styles and the test library, and every plugin of each kind it
+# knows. Ship what qml/ imports and what Qt loads by name without declaring it.
+# --verify-runtime loads WAM's real QML and proves that nothing is missing.
+typeset -a QML_MODULES QT_PLUGINS
+QML_MODULES=(
+  ${(f)"$(sed -nE 's/^[[:space:]]*import ([A-Z][A-Za-z0-9_.]*).*/\1/p' \
+    "$WAM_BUNDLE_MACOS_LIBRARY_DIRECTORY"/../qml/*.qml)"}
+  # Imported by the controls of the Basic style, which src/qt/main.cpp selects.
+  QtQuick.Controls.impl QtQuick.Controls.Basic.impl
+  # Imported by the file dialog Qt draws itself when the system has none.
+  QtQuick.Controls Qt.labs.folderlistmodel
+)
+QT_PLUGINS=(
+  platforms/libqcocoa.dylib
+  # HTTPS for QtNetwork without OpenSSL: the caption model download.
+  tls/libqsecuretransportbackend.dylib
+)
+typeset -A KEPT_MODULES KEPT_PLUGINS KEPT_LIBRARIES LINKED_IMAGES
+qml_root="$RESOURCES/qml"
+while (( ${#QML_MODULES} )); do
+  qml_module="${QML_MODULES[1]}"
+  shift QML_MODULES
+  [[ -z "${KEPT_MODULES[$qml_module]-}" ]] || continue
+  qmldir="$qml_root/${qml_module//.//}/qmldir"
+  if [[ ! -f "$qmldir" ]]; then
+    print -u2 "QML module is missing from the app: $qml_module"
+    return 1
+  fi
+  KEPT_MODULES[$qml_module]=1
+  # An "optional import" is a style WAM does not select.
+  QML_MODULES+=(${(f)"$(awk '$1 == "import" || $1 == "depends" { print $2 }
+    $1 == "default" && $2 == "import" { print $3 }' "$qmldir")"})
+done
+for qmldir in "$qml_root"/**/qmldir(N); do
+  qml_module="${${${qmldir:h}#$qml_root/}//\//.}"
+  if [[ -n "${KEPT_MODULES[$qml_module]-}" ]]; then
+    for plugin in "${qmldir:h}"/*.dylib(N); do
+      KEPT_PLUGINS[${plugin:A}]=1
+    done
+  elif [[ -z "${(Mk)KEPT_MODULES:#$qml_module.*}" ]]; then
+    /bin/rm -rf -- "${qmldir:h}" || return 1
+  fi
+done
+for plugin in "${QT_PLUGINS[@]}"; do
+  if [[ ! -f "$PLUGINS/$plugin" ]]; then
+    print -u2 "Qt plugin is missing from the app: $plugin"
+    return 1
+  fi
+  KEPT_PLUGINS[$PLUGINS/$plugin]=1
+done
+for plugin in "$PLUGINS"/**/*.dylib(N.); do
+  if [[ -z "${KEPT_PLUGINS[$plugin]-}" ]]; then
+    /bin/rm -f -- "$plugin" || return 1
+  fi
+done
+find "$PLUGINS" "$qml_root" -type d -empty -delete || return 1
+
+# Of the libraries, ship what that code links. WAM opens its own by path, and
+# every one of those has "wam" in its name.
+typeset -a LINK_QUEUE
+LINK_QUEUE=("$EXECUTABLE" "$TOOLS"/*(N.) "$PLUGINS"/*.appex/Contents/MacOS/*(N.)
+  "${(@k)KEPT_PLUGINS}" "$FRAMEWORKS"/*(wam|WAM)*.dylib(N.))
+while (( ${#LINK_QUEUE} )); do
+  linked_image="${LINK_QUEUE[1]}"
+  shift LINK_QUEUE
+  [[ -z "${LINKED_IMAGES[$linked_image]-}" ]] || continue
+  LINKED_IMAGES[$linked_image]=1
+  [[ "$linked_image" != "$FRAMEWORKS"/* ]] ||
+    KEPT_LIBRARIES[${${linked_image#$FRAMEWORKS/}%%/*}]=1
+  read_loaded_dependencies "$linked_image" || return 1
+  for dependency in "${WAM_INTROSPECTION_LINES[@]}"; do
+    if [[ "$dependency" == *.framework/* ]]; then
+      packaged_leaf="${${dependency%%.framework/*}:t}.framework/${dependency#*.framework/}"
+    else
+      packaged_leaf="${dependency:t}"
+    fi
+    [[ "$dependency" != @* || ! -f "$FRAMEWORKS/$packaged_leaf" ]] ||
+      LINK_QUEUE+=("$FRAMEWORKS/$packaged_leaf")
+  done
+done
+for library in "$FRAMEWORKS"/*(N); do
+  if [[ -z "${KEPT_LIBRARIES[${library:t}]-}" ]]; then
+    /bin/rm -rf -- "$library" || return 1
+  fi
+done
+
+# The pinned Qt is universal; WAM runs only as what its executable is.
+thin_to_app_architectures() {
+  local image="$1" arches arch
+  local -a lipo_edit
+  arches="$(lipo -archs "$image")" || return 1
+  for arch in ${=arches}; do
+    [[ " $WAM_REQUIRED_ARCHES " == *" $arch "* ]] || lipo_edit+=(-remove "$arch")
+  done
+  (( ${#lipo_edit} )) || return 0
+  # -remove leaves a universal header around the last slice.
+  [[ "$WAM_REQUIRED_ARCHES" == *" "* ]] || lipo_edit=(-thin "$WAM_REQUIRED_ARCHES")
+  if ! lipo "$image" "${lipo_edit[@]}" -output "$image"; then
+    print -u2 "Could not drop unused architectures from $image"
+    return 1
+  fi
+}
+
 # Build a complete Mach-O inventory, including Qt frameworks, plugins, and QML
 # extensions. A whitelist audit is intentionally stricter than checking for a
 # few known package-manager prefixes: every non-system dependency must resolve
@@ -1254,6 +1358,11 @@ for audit_file in "${bundle_files[@]}"; do
     return 1
   fi
   [[ "$audit_description" == *Mach-O* ]] || continue
+  if [[ -z "${LINKED_IMAGES[$audit_file]-}" ]]; then
+    print -u2 "Packaged code that nothing loads: $audit_file"
+    return 1
+  fi
+  thin_to_app_architectures "$audit_file" || return 1
   BUNDLE_MACHOS+=("$audit_file")
 done
 

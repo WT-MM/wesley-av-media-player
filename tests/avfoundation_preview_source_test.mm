@@ -4,6 +4,7 @@
 
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
+#import <objc/runtime.h>
 
 #include <array>
 #include <atomic>
@@ -539,6 +540,68 @@ void testPreviewUsesMainTimeline(const std::filesystem::path& path) {
   }
 }
 
+// requestCancel may come from another thread while the owner starts the reader
+// or copies a sample. AVAssetReader forbids cancelReading during either, so
+// the owner has to issue it on the way out. An overlapping one is recorded and
+// dropped here instead of crashing.
+void testCancelLeavesABusyReaderToItsOwner(const std::filesystem::path& path) {
+  AVFoundationMediaSource main;
+  REQUIRE(main.armOperation(1));
+  const auto opened = main.openLocalFile(path, {}, 1);
+  REQUIRE_DETAIL(opened.status == MediaSourceOpenStatus::Ready, opened.error);
+  Method start = class_getInstanceMethod([AVAssetReader class], @selector(startReading));
+  Method cancel = class_getInstanceMethod([AVAssetReader class], @selector(cancelReading));
+  Method copy = class_getInstanceMethod([AVAssetReaderTrackOutput class], @selector(copyNextSampleBuffer));
+  auto startReader = reinterpret_cast<BOOL (*)(id, SEL)>(method_getImplementation(start));
+  auto cancelReader = reinterpret_cast<void (*)(id, SEL)>(method_getImplementation(cancel));
+  auto copySample = reinterpret_cast<CMSampleBufferRef (*)(id, SEL)>(method_getImplementation(copy));
+
+  for (const bool duringStart : {true, false}) {
+    auto preview = AVFoundationPreviewSource::create(
+        {path, opened.descriptor, {}, opened.preparedContext});
+    REQUIRE(preview);
+    auto* source = preview.get();
+    __block bool busy = false;
+    __block unsigned overlapped = 0;
+    __block unsigned cancelled = 0;
+    IMP observeCancel = imp_implementationWithBlock(^(AVAssetReader* reader) {
+      ++(busy ? overlapped : cancelled);
+      if (!busy) cancelReader(reader, @selector(cancelReading));
+    });
+    IMP interruptStart = imp_implementationWithBlock(^BOOL(AVAssetReader* reader) {
+      busy = true;
+      if (duringStart) source->requestCancel(1);
+      const BOOL started = startReader(reader, @selector(startReading));
+      busy = false;
+      return started;
+    });
+    IMP interruptCopy = imp_implementationWithBlock(^CMSampleBufferRef(id output) {
+      busy = true;
+      source->requestCancel(1);
+      CMSampleBufferRef sample = copySample(output, @selector(copyNextSampleBuffer));
+      busy = false;
+      return sample;
+    });
+    method_setImplementation(cancel, observeCancel);
+    method_setImplementation(start, interruptStart);
+    method_setImplementation(copy, interruptCopy);
+    const auto begun = preview->begin({1, {0, 1}}).status;
+    const bool readCancelled =
+        duringStart || std::holds_alternative<NativePreviewCancelled>(preview->readNext(1));
+    const unsigned cancelledByOwner = cancelled;
+    preview.reset();
+    method_setImplementation(copy, reinterpret_cast<IMP>(copySample));
+    method_setImplementation(start, reinterpret_cast<IMP>(startReader));
+    method_setImplementation(cancel, reinterpret_cast<IMP>(cancelReader));
+    for (IMP block : {interruptCopy, interruptStart, observeCancel}) imp_removeBlock(block);
+
+    EXPECT(begun == (duringStart ? NativePreviewStatus::Cancelled : NativePreviewStatus::Ready));
+    EXPECT(readCancelled);
+    EXPECT(overlapped == 0);
+    EXPECT(cancelledByOwner > 0);
+  }
+}
+
 void testVideoOnlyReadAndBound() {
   auto format = makeFormat();
   auto discontinuity = makeDiscontinuity(CMTimeMake(4, 1));
@@ -836,7 +899,10 @@ void testReadExceptionReleasesStageAndOwnership() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc == 2) testPreviewUsesMainTimeline(argv[1]);
+  if (argc == 2) {
+    testPreviewUsesMainTimeline(argv[1]);
+    testCancelLeavesABusyReaderToItsOwner(argv[1]);
+  }
   testSharedAssetContextIdentityAndLifetime();
   testProductionSharedContextLoadAndReaderAccounting();
   testVideoOnlyReadAndBound();

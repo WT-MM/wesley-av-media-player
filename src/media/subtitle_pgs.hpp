@@ -1,5 +1,6 @@
 #pragma once
 
+#include "media/byte_source.hpp"
 #include "media/subtitle_bitmap.hpp"
 
 #include <cstdint>
@@ -181,9 +182,11 @@ class TrackDecoder {
   // One Matroska Block payload (a whole display set, no "PG" prefix) at
   // `timestampNanoseconds` on the media timeline. Returns false when the block
   // could not be parsed at all; malformed sub-parts are skipped and recorded in
-  // `error()` without failing the track.
+  // `error()` without failing the track. Also false when cancelled: a Block of
+  // 1 MiB may ask for a good deal of work.
   bool appendBlock(std::span<const std::uint8_t> payload,
-                   std::int64_t timestampNanoseconds);
+                   std::int64_t timestampNanoseconds,
+                   CancellationToken cancellation = {});
 
   // Closes any cue still open at `endNanoseconds` and returns the track. The
   // decoder must not be used afterwards.
@@ -201,12 +204,15 @@ class TrackDecoder {
   };
 
   bool applyDisplaySet(const std::vector<Segment>& segments,
-                       std::int64_t timestampNanoseconds);
+                       std::int64_t timestampNanoseconds,
+                       CancellationToken cancellation);
   void closeOpenCues(std::int64_t endNanoseconds);
   void noteError(std::string_view reason);
 
-  // objectId -> most recent complete bitmap for this epoch.
+  // objectId -> most recent complete bitmap for this epoch, oldest first.
   std::vector<std::pair<std::uint16_t, ObjectState>> objects_;
+  // Run-length data held in objects_.
+  std::size_t objectBytes_{0};
   // paletteId -> palette, retained across display sets within an epoch.
   std::vector<std::pair<std::uint8_t, BitmapPalette>> palettes_;
   std::vector<WindowRect> windows_;
@@ -216,6 +222,7 @@ class TrackDecoder {
   std::vector<std::size_t> openCues_;
   std::int64_t openSince_{0};
   std::size_t indexBytes_{0};
+  std::uint64_t drawnPixels_{0};
   std::string error_;
   bool errorSet_{false};
 };

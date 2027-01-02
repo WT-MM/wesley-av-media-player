@@ -88,6 +88,10 @@ bool AppSettings::scrollGesturesEnabled() const {
   return store_.state().scroll_gestures;
 }
 
+bool AppSettings::speakSubtitles() const {
+  return store_.state().speak_subtitles;
+}
+
 double AppSettings::maximumVolume() const {
   return store_.state().maximum_volume / 100.0;
 }
@@ -137,6 +141,14 @@ void AppSettings::setScrollGesturesEnabled(bool enabled) {
   emit edited();
 }
 
+void AppSettings::setSpeakSubtitles(bool speak) {
+  if (store_.state().speak_subtitles == speak)
+    return;
+  store_.state().speak_subtitles = speak;
+  emit speakSubtitlesChanged();
+  emit edited();
+}
+
 void AppSettings::setMaximumVolume(double maximum) {
   if (!std::isfinite(maximum))
     return;
@@ -149,7 +161,7 @@ void AppSettings::setMaximumVolume(double maximum) {
   emit edited();
 }
 
-bool AppSettings::autoAdvance() const { return store_.state().auto_advance; }
+int AppSettings::atEnd() const { return static_cast<int>(store_.state().at_end); }
 
 bool AppSettings::rememberVolume() const { return store_.state().remember_volume; }
 bool AppSettings::rememberSpeed() const { return store_.state().remember_speed; }
@@ -218,11 +230,9 @@ void AppSettings::rememberFileMemory(const QUrl &source, const ::wam::FileMemory
     store_.rememberFile(key, memory);
 }
 
-void AppSettings::setAutoAdvance(bool enabled) {
-  if (store_.state().auto_advance == enabled)
-    return;
-  store_.state().auto_advance = enabled;
-  emit autoAdvanceChanged();
+void AppSettings::setAtEnd(int value) {
+  store_.state().at_end = ::wam::atEnd(value);
+  emit atEndChosen();
   emit edited();
 }
 
@@ -245,6 +255,18 @@ void AppSettings::setSubtitleRaise(int percent) {
     return;
   store_.state().subtitle_raise = bounded;
   emit subtitleAppearanceChanged();
+  emit edited();
+}
+
+QString AppSettings::captionTranslation() const {
+  return QString::fromStdString(store_.state().caption_translation);
+}
+
+void AppSettings::setCaptionTranslation(const QString &code) {
+  if (captionTranslation() == code)
+    return;
+  store_.state().caption_translation = code.toStdString();
+  emit captionTranslationChanged();
   emit edited();
 }
 
@@ -286,7 +308,13 @@ void AppSettings::noteRecentFile(const QString &path) {
   emit edited();
 }
 
+bool AppSettings::canClearRecentFiles() const {
+  return !store_.state().recent_files.empty() || (has_system_recents_ && has_system_recents_());
+}
+
 void AppSettings::clearRecentFiles() {
+  if (clear_system_recents_)
+    clear_system_recents_();
   if (store_.state().recent_files.empty())
     return;
   store_.clearRecent();

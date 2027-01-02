@@ -76,6 +76,7 @@ Platform.MenuBar {
             // player's own click.
             onTriggered: root.host.openMedia()
         }
+        ActionMenuItem { command: root.commands.showInFinder }
         // Newest first, a fixed pool like the Subtitles menu. A file that is
         // gone is greyed; a click opens like File > Open (a new window
         // unless an empty one claims it). App-level, so it works with no
@@ -97,7 +98,7 @@ Platform.MenuBar {
                     item.text = path.length > 0 ? path.substring(path.lastIndexOf("/") + 1) : "";
                     item.enabled = path.length > 0 && appSettings.recentFileAvailable(path);
                 }
-                clearRecentItem.enabled = files.length > 0;
+                clearRecentItem.enabled = appSettings.canClearRecentFiles();
             }
 
             onAboutToShow: rebuild()
@@ -151,6 +152,8 @@ Platform.MenuBar {
         title: "Playback"
 
         ActionMenuItem { command: root.commands.mute }
+        ActionMenuItem { command: root.commands.volumeUp }
+        ActionMenuItem { command: root.commands.volumeDown }
         ActionMenuItem { command: root.commands.playPause }
         ActionMenuItem { command: root.commands.skipForward }
         ActionMenuItem { command: root.commands.skipBack }
@@ -165,24 +168,32 @@ Platform.MenuBar {
             shortcut: "Ctrl+J"
         }
         Platform.MenuSeparator {}
-        ActionMenuItem { command: root.commands.setLoopPoint }
-        ActionMenuItem { command: root.commands.clearLoop }
+        Platform.Menu {
+            title: "Loop"
+            ActionMenuItem { command: root.commands.loopVideo }
+            Platform.MenuSeparator {}
+            ActionMenuItem { command: root.commands.loopStart }
+            ActionMenuItem { command: root.commands.loopEnd }
+            ActionMenuItem { command: root.commands.clearLoop }
+            Platform.MenuSeparator {}
+            ActionMenuItem {
+                command: root.commands.loopChapter
+                visible: root.commands.hasChapters
+            }
+            ActionMenuItem { command: root.commands.loopSubtitle }
+        }
 
-        // Built like the Subtitles menu below, for the same reasons: a fixed
-        // pool of items re-synced imperatively, a radio mark on the chapter
-        // the playhead is in, and an honest overflow line. Cmd-Shift-Right/
-        // Left are QuickTime's chapter keys; nothing else binds them.
+        // Built like the Subtitles menu below, for the same reasons: a pool
+        // of items that grows to the file's chapters (growTrackItems),
+        // re-synced imperatively, with a radio mark on the chapter the
+        // playhead is in. Cmd-Shift-Right/Left are QuickTime's chapter keys;
+        // nothing else binds them.
         Platform.Menu {
             id: chaptersMenu
             title: "Chapters"
             enabled: root.commands.hasChapters
 
-            readonly property int slotCount: 16
-            readonly property var list: root.hasController ? root.controller.chapters : []
-            readonly property var chapterSlots: [
-                chapter0, chapter1, chapter2, chapter3, chapter4, chapter5, chapter6, chapter7,
-                chapter8, chapter9, chapter10, chapter11, chapter12, chapter13, chapter14, chapter15
-            ]
+            readonly property var chapterSlots: []
 
             // Every path out of a click re-syncs, because the item has
             // already flipped its own check mark (see subtitlesMenu.selectSlot).
@@ -202,31 +213,6 @@ Platform.MenuBar {
                 shortcut: "Ctrl+Shift+Left"
             }
             Platform.MenuSeparator {}
-
-            Platform.MenuItem { id: chapter0; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(0) }
-            Platform.MenuItem { id: chapter1; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(1) }
-            Platform.MenuItem { id: chapter2; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(2) }
-            Platform.MenuItem { id: chapter3; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(3) }
-            Platform.MenuItem { id: chapter4; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(4) }
-            Platform.MenuItem { id: chapter5; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(5) }
-            Platform.MenuItem { id: chapter6; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(6) }
-            Platform.MenuItem { id: chapter7; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(7) }
-            Platform.MenuItem { id: chapter8; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(8) }
-            Platform.MenuItem { id: chapter9; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(9) }
-            Platform.MenuItem { id: chapter10; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(10) }
-            Platform.MenuItem { id: chapter11; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(11) }
-            Platform.MenuItem { id: chapter12; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(12) }
-            Platform.MenuItem { id: chapter13; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(13) }
-            Platform.MenuItem { id: chapter14; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(14) }
-            Platform.MenuItem { id: chapter15; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(15) }
-
-            Platform.MenuItem {
-                enabled: false
-                visible: chaptersMenu.list.length > chaptersMenu.slotCount
-                text: visible
-                    ? (chaptersMenu.list.length - chaptersMenu.slotCount) + " more chapters not listed"
-                    : ""
-            }
         }
 
         Platform.MenuSeparator {}
@@ -284,11 +270,7 @@ Platform.MenuBar {
             }
         }
 
-        Platform.MenuSeparator {}
-        ActionMenuItem { command: root.commands.repeatOff }
-        ActionMenuItem { command: root.commands.repeatOne }
         ActionMenuItem { command: root.commands.repeatAll }
-
     }
 
     // The Chapters submenu's labels and radio mark, from the focused
@@ -297,6 +279,8 @@ Platform.MenuBar {
         const controller = root.controller;
         const list = controller ? controller.chapters : [];
         const current = controller ? controller.currentChapter : -1;
+        // After Next, Previous and the separator.
+        root.growTrackItems(chaptersMenu, chaptersMenu.chapterSlots, list.length, 3);
         for (let i = 0; i < chaptersMenu.chapterSlots.length; ++i) {
             const item = chaptersMenu.chapterSlots[i];
             if (i >= list.length) {
@@ -384,10 +368,10 @@ Platform.MenuBar {
         onTriggered: selected(trackIndex)
     }
     readonly property Component trackItem: Component { TrackItem {} }
-    function growTrackItems(menu, items, count, offset) {
+    function growTrackItems(menu, items, count, offset, checkable = true) {
         while (items.length < count) {
             const i = items.length;
-            const item = trackItem.createObject(menu, {trackIndex: i});
+            const item = trackItem.createObject(menu, {trackIndex: i, checkable: checkable});
             item.selected.connect(menu.selectSlot);
             menu.insertItem(offset + i, item);
             items.push(item);
@@ -454,6 +438,43 @@ Platform.MenuBar {
 
         ActionMenuItem { command: root.commands.nextSubtitleTrack }
         ActionMenuItem { command: root.commands.loadSubtitles }
+
+        // The languages the shown track can be translated into, or why it
+        // cannot be: a greyed submenu could not say so.
+        Platform.Menu {
+            id: translateMenu
+            title: "Translate To"
+            enabled: root.mediaLoaded
+
+            readonly property string obstacle: root.hasController ? root.controller.translationObstacle : ""
+            readonly property var languages: root.hasController ? root.controller.translationLanguages : []
+            readonly property var languageSlots: []
+
+            function selectSlot(index) {
+                root.controller.translateSubtitles(languages[index].code);
+            }
+            function rebuild() {
+                root.growTrackItems(translateMenu, languageSlots, languages.length, 1, false);
+                for (let i = 0; i < languageSlots.length; ++i) {
+                    languageSlots[i].text = i < languages.length ? languages[i].name : "";
+                    languageSlots[i].visible = i < languages.length && obstacle === "";
+                }
+            }
+            onObstacleChanged: rebuild()
+            onLanguagesChanged: rebuild()
+            Component.onCompleted: rebuild()
+
+            Platform.MenuItem {
+                text: translateMenu.obstacle
+                enabled: false
+                visible: text !== ""
+            }
+        }
+        Platform.MenuItem {
+            text: root.hasController && root.controller.translatingSubtitles ? "Stop Translating" : "Stop Generating Captions"
+            visible: root.hasController && root.controller.captioning
+            onTriggered: root.controller.cancelCaptioning()
+        }
 
         Platform.MenuSeparator {}
         ActionMenuItem { command: root.commands.subtitleDelayLater }
@@ -544,9 +565,7 @@ Platform.MenuBar {
         // Every path out of a click re-syncs (see subtitlesMenu.selectSlot).
         function selectSlot(index) {
             if (root.controller && index !== root.controller.activeAudioTrack && root.appRoot)
-                root.appRoot.showAudioTrackOsd(index);
-            if (root.controller)
-                root.controller.selectAudioTrack(index);
+                root.appRoot.chooseAudioTrack(index);
             root.rebuildAudioItems();
         }
 
@@ -575,6 +594,10 @@ Platform.MenuBar {
         Platform.Menu {
             id: outputMenu
             title: "Output Device"
+            onAboutToShow: {
+                if (root.audioOutput)
+                    root.audioOutput.startMonitoring();
+            }
 
             readonly property var deviceSlots: [
                 output0, output1, output2, output3, output4, output5, output6, output7,

@@ -1,13 +1,16 @@
 #pragma once
 
 #include "app_settings.hpp"
+#include "caption_model_download.hpp"
 #include "state_store.hpp"
 
+#include <QAccessible>
 #include <QList>
 #include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QUrl>
+#include <QVariantMap>
 
 #include <cmath>
 #include <cstdint>
@@ -143,6 +146,8 @@ public:
 private:
   void wireResumeTracking();
   void applyPendingResume();
+  // Says where an automatic resume landed, once playback is there.
+  void announceResume(double position);
   void rememberPosition(const ResumeSnapshot &snapshot);
 
   WindowManager &manager_;
@@ -157,6 +162,8 @@ private:
   // The remembered position to resume this media at, until it applies or the
   // user seeks first.
   std::optional<double> pending_resume_;
+  // The resume seek in flight: the notice waits until playback is there.
+  std::optional<double> resuming_to_;
 };
 
 // ---------------------------------------------------------------------------
@@ -164,7 +171,8 @@ private:
 // the state store and the app-level settings backed by it, the single desktop
 // menu bar, the single Preferences window, and focus routing.
 // ---------------------------------------------------------------------------
-class WindowManager final : public QObject {
+class WindowManager final : public QObject,
+                            public QAccessible::ActivationObserver {
   Q_OBJECT
 
   // The focused window's controller and QML root. The desktop menu bar binds
@@ -176,6 +184,25 @@ class WindowManager final : public QObject {
   Q_PROPERTY(QObject *focusedWindow READ focusedWindowObject NOTIFY focusChanged)
   Q_PROPERTY(
       bool darkAppearance READ darkAppearance NOTIFY darkAppearanceChanged)
+  // An assistive client (VoiceOver, Switch Control, UI scripting) is reading
+  // the accessibility tree. Qt activates on the client's first query. While
+  // true the faded chrome stays IN the tree (see FloatingControls.qml): AppKit
+  // drops invisible items, and controls that vanish every three seconds are
+  // controls a VoiceOver user cannot find.
+  Q_PROPERTY(bool accessibilityActive READ accessibilityActive NOTIFY
+                 accessibilityChanged)
+  // System Settings > Accessibility > Display.
+  Q_PROPERTY(bool reduceMotion READ reduceMotion NOTIFY accessibilityChanged)
+  Q_PROPERTY(bool reduceTransparency READ reduceTransparency NOTIFY
+                 accessibilityChanged)
+  Q_PROPERTY(
+      bool increaseContrast READ increaseContrast NOTIFY accessibilityChanged)
+  Q_PROPERTY(bool differentiateWithoutColor READ differentiateWithoutColor
+                 NOTIFY accessibilityChanged)
+  // System Settings > Accessibility > Captions, the parts the user has told
+  // video not to override (macos_window_chrome::captionAppearance()).
+  Q_PROPERTY(QVariantMap captionAppearance READ captionAppearance NOTIFY
+                 accessibilityChanged)
   // The app's audio output device choice (the Audio menu's Output Device).
   Q_PROPERTY(QObject *audioOutput READ audioOutputObject CONSTANT)
 
@@ -216,6 +243,25 @@ public:
   [[nodiscard]] QObject *focusedControllerObject() const;
   [[nodiscard]] QObject *focusedWindowObject() const;
   [[nodiscard]] bool darkAppearance() const;
+  [[nodiscard]] bool accessibilityActive() const {
+    return QAccessible::isActive();
+  }
+  [[nodiscard]] bool reduceMotion() const { return display_.reduceMotion; }
+  [[nodiscard]] bool reduceTransparency() const {
+    return display_.reduceTransparency;
+  }
+  [[nodiscard]] bool increaseContrast() const {
+    return display_.increaseContrast;
+  }
+  [[nodiscard]] bool differentiateWithoutColor() const {
+    return display_.differentiateWithoutColor;
+  }
+  [[nodiscard]] QVariantMap captionAppearance() const {
+    return caption_appearance_;
+  }
+  void accessibilityActiveChanged(bool) override {
+    emit accessibilityChanged();
+  }
 
   // The window an "open" would claim rather than displace, or nullptr.
   [[nodiscard]] PlayerWindow *claimableWindow(const QUrl &source) const;
@@ -227,6 +273,7 @@ public:
   // playing a background window takes them, and clicking into another
   // window takes them back.
   void notePlaying(PlayerWindow *window);
+  void retargetNowPlaying(PlayerWindow *previous);
   [[nodiscard]] NowPlayingBridge *nowPlaying() const noexcept { return now_playing_; }
   [[nodiscard]] AudioOutputModel *audioOutput() const noexcept { return audio_output_; }
   [[nodiscard]] QObject *audioOutputObject() const;
@@ -246,6 +293,10 @@ public:
 
   // QML-facing, from qml/Main.qml and the desktop menu bar.
   Q_INVOKABLE void showPreferences();
+  // A container that sets `accessibleKeepsChildren` calls this once built:
+  // items created while accessibility was active got Qt Quick's interface
+  // before their parent chain existed, and are given the kept one instead.
+  Q_INVOKABLE void keepInAccessibilityTree(QObject *container);
   Q_INVOKABLE void openMedia();
   // File > Open Recent row `index` (AppSettings::recentFiles), as File > Open.
   Q_INVOKABLE bool openRecent(int index);
@@ -257,17 +308,34 @@ public:
   // (Cmd-H, Hide Others, the Dock menu), so the system gesture and the WAM
   // gesture are indistinguishable.
   Q_INVOKABLE void pauseAll();
+  // Closing a window or quitting would stop a running export or caption job,
+  // so both ask first (Main.qml's askToStopJobs). This is the answer "stop":
+  // `root` is the window to close, null to quit.
+  Q_INVOKABLE void stopJobs(QObject *root);
+
+  bool eventFilter(QObject *watched, QEvent *event) override;
 
 signals:
   void focusChanged();
   void darkAppearanceChanged();
+  void accessibilityChanged();
 
 private:
+  void refreshAccessibilityDisplay();
+
   QQmlEngine &engine_;
   ::wam::StateStore &store_;
   AppSettings settings_;
+  CaptionModelDownload caption_model_;
   QQmlComponent *component_ = nullptr;
   QTimer *checkpoint_timer_ = nullptr;
+  struct {
+    bool reduceMotion = false;
+    bool reduceTransparency = false;
+    bool increaseContrast = false;
+    bool differentiateWithoutColor = false;
+  } display_;
+  QVariantMap caption_appearance_;
   ::wam::StateCheckpointGate checkpoint_;
   QObject *menu_bar_ = nullptr;
   NowPlayingBridge *now_playing_ = nullptr;
@@ -275,6 +343,10 @@ private:
   // Tells every window's engines the current output device.
   void applyAudioOutput(PlayerWindow *only = nullptr);
   void followNowPlaying(PlayerWindow *window);
+  // Asks when closing `closing` (null: quitting) would stop a running job.
+  // True when the close or quit has to wait for the answer.
+  bool holdForJobs(const PlayerWindow *closing);
+  bool stopping_jobs_ = false;
 
 public:
   // The app-level menu bar object, for the WAM_TEST_WINDOW_SCRIPT `menu` verb.

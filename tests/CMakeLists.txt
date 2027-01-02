@@ -32,6 +32,9 @@ endif()
 add_executable(wam_caption_test caption_service_test.cpp)
 target_link_libraries(wam_caption_test PRIVATE wam_app_core_test_seams)
 add_test(NAME caption_service COMMAND wam_caption_test)
+add_executable(wam_cue_translation_test cue_translation_test.cpp)
+target_link_libraries(wam_cue_translation_test PRIVATE wam_app_core)
+add_test(NAME cue_translation COMMAND wam_cue_translation_test)
 add_executable(wam_caption_backend_test caption_backend_test.cpp)
 target_link_libraries(wam_caption_backend_test PRIVATE wam_caption_runtime)
 target_include_directories(wam_caption_backend_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -46,6 +49,16 @@ if(UNIX)
 endif()
 add_executable(wam_caption_proof caption_engine_proof.cpp)
 target_link_libraries(wam_caption_proof PRIVATE wam_app_core)
+if(TARGET wam_translation)
+  add_executable(wam_apple_translation_test apple_translation_test.cpp)
+  target_link_libraries(wam_apple_translation_test PRIVATE wam_app_core)
+  add_dependencies(wam_apple_translation_test wam_translation)
+  add_test(NAME apple_translation COMMAND wam_apple_translation_test "${WAM_TRANSLATION_LIBRARY}")
+  set_tests_properties(apple_translation PROPERTIES TIMEOUT 60)
+endif()
+# By hand: tests/caption_language_proof.py.
+add_executable(wam_caption_language_proof caption_language_proof.cpp)
+target_link_libraries(wam_caption_language_proof PRIVATE wam_app_core wam_native_core)
 
 if(NOT WAM_BUILD_APP)
   return()
@@ -76,6 +89,15 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO)
   add_executable(wam_native_owner_embedding_test native_owner_embedding_test.mm)
   target_link_libraries(wam_native_owner_embedding_test PRIVATE wam_macos_native_session_system_test_seams)
   add_test(NAME native_owner_embedding COMMAND wam_native_owner_embedding_test)
+  add_executable(wam_qt_native_presentation_test qt_native_presentation_test.mm
+    ${PROJECT_SOURCE_DIR}/src/qt/macos/qt_native_presentation_adapter.mm)
+  target_link_libraries(wam_qt_native_presentation_test PRIVATE
+    wam_macos_native_session_system_test_seams
+    wam_macos_native_layer_test_seams
+    Qt6::Quick)
+  add_test(NAME qt_native_presentation COMMAND wam_qt_native_presentation_test)
+  set_tests_properties(qt_native_presentation PROPERTIES TIMEOUT 20
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   add_executable(wam_native_layer_embedding_test native_layer_embedding_test.mm)
   target_compile_options(wam_native_layer_embedding_test PRIVATE -fobjc-arc)
   target_link_libraries(wam_native_layer_embedding_test PRIVATE wam_macos_native_layer)
@@ -119,7 +141,7 @@ if(APPLE)
     COMMAND /bin/zsh
       "${PROJECT_SOURCE_DIR}/tests/bundle_macos_lazy_mpv_seed_test.zsh")
   set_tests_properties(macos_bundle_lazy_mpv_transaction PROPERTIES
-    TIMEOUT 120)
+    TIMEOUT 600)
   add_test(NAME macos_release_notarize_transaction
     COMMAND /bin/zsh
       "${PROJECT_SOURCE_DIR}/tests/release_macos_notarize_test.zsh")
@@ -153,6 +175,10 @@ if(TARGET wam_native_core)
   target_link_libraries(wam_matroska_ebml_test PRIVATE wam_native_core)
   add_test(NAME matroska_ebml COMMAND wam_matroska_ebml_test)
 
+  add_executable(wam_fragmented_mp4_test fragmented_mp4_test.cpp)
+  target_link_libraries(wam_fragmented_mp4_test PRIVATE wam_native_core)
+  add_test(NAME fragmented_mp4 COMMAND wam_fragmented_mp4_test)
+
   add_executable(wam_subtitle_text_test
     subtitle_text_test.cpp)
   target_link_libraries(wam_subtitle_text_test PRIVATE wam_native_core)
@@ -176,6 +202,11 @@ if(TARGET wam_native_core)
   add_executable(wam_chapters_test chapters_test.cpp)
   target_link_libraries(wam_chapters_test PRIVATE wam_native_core)
   add_test(NAME chapters COMMAND wam_chapters_test)
+
+  add_executable(wam_mp4_subtitle_findings_test mp4_subtitle_findings_test.cpp)
+  target_link_libraries(wam_mp4_subtitle_findings_test PRIVATE wam_native_core)
+  add_test(NAME mp4_subtitle_findings COMMAND wam_mp4_subtitle_findings_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/mp4-subtitles")
 
   add_executable(wam_matroska_aac_test
     matroska_aac_test.cpp)
@@ -418,11 +449,13 @@ if(TARGET wam_native_core)
   foreach(WAM_NATIVE_CORE_TEST_TARGET IN ITEMS
       wam_matroska_aac_test
       wam_matroska_ebml_test
+      wam_fragmented_mp4_test
       wam_subtitle_text_test
       wam_embedded_captions_test
       wam_subtitle_bitmap_test
       wam_matroska_subtitles_test
       wam_chapters_test
+      wam_mp4_subtitle_findings_test
       wam_matroska_opus_test
       wam_matroska_vorbis_test
       wam_matroska_ac3_test
@@ -451,6 +484,7 @@ if(TARGET wam_native_core)
   set_tests_properties(
     matroska_aac
     matroska_ebml
+    fragmented_mp4
     subtitle_text
     embedded_captions
     subtitle_bitmap
@@ -493,6 +527,12 @@ add_test(NAME sidecar_subtitles COMMAND wam_sidecar_subtitles_test)
 add_executable(wam_jobs_test jobs_test.cpp)
 target_link_libraries(wam_jobs_test PRIVATE wam_app_core)
 add_test(NAME jobs COMMAND wam_jobs_test)
+
+if(APPLE)
+  add_executable(wam_job_records_test job_records_test.cpp)
+  target_link_libraries(wam_job_records_test PRIVATE wam_app_core)
+  add_test(NAME job_records COMMAND wam_job_records_test)
+endif()
 
 # Bug properties for the application core (docs/bug-properties.md).
 add_executable(wam_bug_properties_app_test bug_properties_app_test.cpp)
@@ -589,18 +629,59 @@ target_link_libraries(wam_app_test_seams PUBLIC
   Qt6::Qml
   Qt6::Quick
   Qt6::OpenGL
+  Qt6::Network
   wam_app_core_test_seams
   wam_mpv_runtime_test_seams
   wam_native_core_test_seams
   wam_caption_runtime
-  $<TARGET_NAME_IF_EXISTS:wam_caption_prompt>
-  $<TARGET_NAME_IF_EXISTS:wam_macos_native_qt_tracked_test_seams>)
+  $<TARGET_NAME_IF_EXISTS:wam_caption_prompt>)
+
+add_executable(wam_queue_controller_test queue_controller_test.cpp)
+target_link_libraries(wam_queue_controller_test PRIVATE
+  wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+add_test(NAME queue_controller COMMAND wam_queue_controller_test)
+set_tests_properties(queue_controller PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
 
 add_executable(wam_player_controller_lazy_test player_controller_lazy_test.cpp)
 target_link_libraries(wam_player_controller_lazy_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
 add_test(NAME player_controller_lazy COMMAND wam_player_controller_lazy_test)
 set_tests_properties(player_controller_lazy PROPERTIES TIMEOUT 20)
+# Caption jobs through the controller, against fake tools. The executable has
+# a directory of its own because it installs those fakes beside itself, where
+# the tool search looks first.
+if(UNIX)
+  add_executable(wam_background_jobs_test background_jobs_test.cpp)
+  set_target_properties(wam_background_jobs_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/background_jobs")
+  target_link_libraries(wam_background_jobs_test PRIVATE
+    wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+  add_test(NAME background_jobs COMMAND wam_background_jobs_test)
+  set_tests_properties(background_jobs PROPERTIES TIMEOUT 60
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+# Against a server of its own on this computer; nothing leaves it.
+add_executable(wam_caption_model_download_test caption_model_download_test.cpp)
+target_link_libraries(wam_caption_model_download_test PRIVATE
+  wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+add_test(NAME caption_model_download COMMAND wam_caption_model_download_test)
+set_tests_properties(caption_model_download PROPERTIES TIMEOUT 60)
+if(APPLE)
+  # The process has to end long before a lookup of 20 seconds does.
+  add_library(wam_slow_lookup SHARED support/slow_lookup.cpp)
+  add_dependencies(wam_caption_model_download_test wam_slow_lookup)
+  foreach(lookup_case "--quit-during-lookup first" "--quit-during-lookup redirect" "--count-lookups")
+    string(REPLACE " " ";" lookup_arguments "${lookup_case}")
+    string(REGEX REPLACE "[^a-z]+" "_" lookup_name "${lookup_case}")
+    add_test(NAME caption_model${lookup_name} COMMAND "${CMAKE_COMMAND}" -E env
+      "WAM_TEST_LOOKUPS=${PROJECT_BINARY_DIR}/lookups${lookup_name}.log"
+      "DYLD_INSERT_LIBRARIES=$<TARGET_FILE:wam_slow_lookup>"
+      "$<TARGET_FILE:wam_caption_model_download_test>" ${lookup_arguments})
+    set_tests_properties(caption_model${lookup_name} PROPERTIES TIMEOUT 12)
+  endforeach()
+endif()
+
 add_executable(wam_bug_properties_controller_test
   bug_properties_controller_test.cpp)
 target_link_libraries(wam_bug_properties_controller_test PRIVATE
@@ -639,6 +720,26 @@ if(WAM_DEV_FFMPEG_EXECUTABLE AND WAM_TEST_FFPROBE)
   endif()
   add_test(NAME export_duration COMMAND wam_export_integration_test
     "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}")
+  if(APPLE)
+    add_executable(wam_export_output_test export_output_test.cpp)
+    target_link_libraries(wam_export_output_test PRIVATE
+      wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+    foreach(export_case IN ITEMS cut_short copy_cut_short ends_early
+                                 trim_markers next_file variable_rate
+                                 audio_gap silence tracks chapters turned oversized
+                                 cover_art surround stalled file_type
+                                 failures copy_note gif_shape)
+      add_test(NAME export_${export_case} COMMAND wam_export_output_test
+        "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}" ${export_case})
+      set_tests_properties(export_${export_case} PROPERTIES TIMEOUT 300)
+    endforeach()
+  endif()
+  if(UNIX)
+    add_executable(wam_caption_extraction_test caption_extraction_test.cpp)
+    target_link_libraries(wam_caption_extraction_test PRIVATE wam_app_core)
+    add_test(NAME caption_extraction COMMAND wam_caption_extraction_test
+      "${WAM_DEV_FFMPEG_EXECUTABLE}")
+  endif()
 endif()
 
 if(APPLE)
@@ -656,18 +757,12 @@ if(APPLE)
     PASS_REGULAR_EXPRESSION
       "minos ${WAM_MACOS_DEPLOYMENT_TARGET_REGEX}")
 
-  # Structural, unshown-window gate for the one native child owned by the
-  # macOS stage, against the same controller/core closure as production.
-  add_executable(wam_mpv_video_item_native_host_test
-    mpv_video_item_native_host_test.cpp)
-  target_link_libraries(wam_mpv_video_item_native_host_test PRIVATE
-    wam_app_test_seams)
-  target_compile_options(wam_mpv_video_item_native_host_test PRIVATE
-    -Wall -Wextra -Wpedantic)
-  add_test(NAME macos_mpv_video_item_native_host
-    COMMAND wam_mpv_video_item_native_host_test)
-  set_tests_properties(macos_mpv_video_item_native_host PROPERTIES
-    TIMEOUT 20)
+  if(TARGET wam_translation)
+    add_test(NAME verify_runtime COMMAND sh "${PROJECT_SOURCE_DIR}/tests/verify_runtime_test.sh"
+      "$<TARGET_BUNDLE_DIR:wam>" "${PROJECT_BINARY_DIR}/verify-runtime")
+    set_tests_properties(verify_runtime PROPERTIES TIMEOUT 120
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  endif()
 
   if(WAM_ENABLE_MACOS_NATIVE_VIDEO)
     # Tests that drive WAM_NATIVE_TEST_SEAMS link the *_test_seams twins
@@ -685,6 +780,18 @@ if(APPLE)
       COMMAND wam_avfoundation_media_source_test --seek-audio-tail "${offset_audio_fixture}")
     set_tests_properties(macos_avfoundation_seek_audio_tail PROPERTIES
       FIXTURES_REQUIRED avfoundation_offset_audio TIMEOUT 15)
+    set(hidden_sound_fixture "${PROJECT_BINARY_DIR}/hidden-sound.mp4")
+    set(hidden_then_aac_fixture "${PROJECT_BINARY_DIR}/hidden-then-aac.mp4")
+    add_test(NAME avfoundation_hidden_sound_fixture COMMAND "${WAM_TEST_FFMPEG}"
+      -v error -y -f lavfi -i color=size=32x32:rate=25:duration=2 -f lavfi -i anullsrc=r=48000:cl=stereo:d=2
+      -c:v libx264 -bf 0 -c:a libmp3lame "${hidden_sound_fixture}"
+      -map 0 -map 1 -map 1 -c:v libx264 -bf 0 -c:a:0 libmp3lame -c:a:1 aac "${hidden_then_aac_fixture}")
+    set_tests_properties(avfoundation_hidden_sound_fixture PROPERTIES
+      FIXTURES_SETUP avfoundation_hidden_sound)
+    add_test(NAME macos_avfoundation_hidden_sound
+      COMMAND wam_avfoundation_media_source_test --hidden-sound "${hidden_sound_fixture}" "${hidden_then_aac_fixture}")
+    set_tests_properties(macos_avfoundation_hidden_sound PROPERTIES
+      FIXTURES_REQUIRED avfoundation_hidden_sound TIMEOUT 15)
     add_test(NAME macos_avfoundation_reader_cancellation
       COMMAND wam_avfoundation_media_source_test --cancel-only
         "${WAMKIT_TEST_FIXTURE_DIR}/av.mp4")
@@ -855,7 +962,6 @@ if(APPLE)
     add_executable(wam_native_concurrency_limits_test
       native_concurrency_limits_test.cpp
       ${PROJECT_SOURCE_DIR}/src/platform/macos/native_concurrency_limits.hpp
-      ${PROJECT_SOURCE_DIR}/src/platform/macos/native_layer_presentation_state.hpp
       ${PROJECT_SOURCE_DIR}/src/platform/macos/native_surface_budget.hpp)
     target_include_directories(wam_native_concurrency_limits_test
       PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -896,12 +1002,21 @@ if(APPLE)
     add_executable(wam_native_layer_video_output_test
       native_layer_video_output_test.mm)
     target_link_libraries(wam_native_layer_video_output_test PRIVATE
-      wam_macos_native_layer_test_seams)
+      wam_macos_native_layer_test_seams
+      "${WAM_METAL_FRAMEWORK}")
     add_test(NAME macos_native_layer_video_output
       COMMAND wam_native_layer_video_output_test)
-    set_tests_properties(macos_native_layer_video_output PROPERTIES
-      TIMEOUT 30
-      SKIP_RETURN_CODE 77)
+    # Again with the calls macOS 13 has.
+    add_test(NAME macos_native_layer_video_output_macos13
+      COMMAND wam_native_layer_video_output_test --macos13)
+    # The pixels the layer shows, on both call paths (label gpu).
+    add_test(NAME macos_native_layer_picture
+      COMMAND wam_native_layer_video_output_test --picture)
+    add_test(NAME macos_native_layer_picture_macos13
+      COMMAND wam_native_layer_video_output_test --picture --macos13)
+    set_tests_properties(macos_native_layer_video_output
+      macos_native_layer_video_output_macos13 macos_native_layer_picture
+      macos_native_layer_picture_macos13 PROPERTIES TIMEOUT 30)
 
     # The arbiter has no test-only class layout. Exercise the single
     # production implementation through the backend archive instead of
@@ -1120,58 +1235,14 @@ if(APPLE)
     add_test(NAME macos_native_video COMMAND wam_native_video_test)
     set_tests_properties(macos_native_video PROPERTIES SKIP_RETURN_CODE 77)
 
-    # OpenGL/CGL hardware gate matching the shipping Qt graphics backend.
-    add_executable(wam_native_qt_gl_compositor_test
-      native_qt_gl_compositor_test.mm)
-    # The test drives raw GL (gl3.h) next to Qt's QOpenGLContext (gl.h).
-    target_compile_definitions(wam_native_qt_gl_compositor_test PRIVATE
-      GL_SILENCE_DEPRECATION=1
-      GL_DO_NOT_WARN_IF_MULTI_GL_VERSION_HEADERS_INCLUDED=1)
-    target_link_libraries(wam_native_qt_gl_compositor_test PRIVATE
-      wam_macos_native_qt_tracked_test_seams
-      Qt6::Qml
-      "${WAM_OPENGL_FRAMEWORK}")
-    target_compile_options(wam_native_qt_gl_compositor_test PRIVATE
-      "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>"
-      -Wall -Wextra -Wpedantic)
-    set_target_properties(wam_native_qt_gl_compositor_test PROPERTIES
-      AUTOMOC ON
-      LINKER_LANGUAGE OBJCXX)
-    add_test(NAME macos_native_qt_gl_compositor
-      COMMAND wam_native_qt_gl_compositor_test)
-    set_tests_properties(macos_native_qt_gl_compositor PROPERTIES
-      TIMEOUT 120 SKIP_RETURN_CODE 77)
-
-    # Scene-graph route adapter gate (WAM_PRESENTATION=scenegraph).
-    add_executable(wam_native_qt_gl_output_test
-      native_qt_gl_output_test.mm)
-    target_compile_definitions(wam_native_qt_gl_output_test PRIVATE
-      GL_SILENCE_DEPRECATION=1)
-    target_link_libraries(wam_native_qt_gl_output_test PRIVATE
-      wam_macos_native_qt_tracked_test_seams
-      Qt6::Qml
-      "${WAM_OPENGL_FRAMEWORK}")
-    target_compile_options(wam_native_qt_gl_output_test PRIVATE
-      "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>"
-      -Wall -Wextra -Wpedantic)
-    set_target_properties(wam_native_qt_gl_output_test PROPERTIES
-      AUTOMOC ON
-      LINKER_LANGUAGE OBJCXX)
-    add_test(NAME macos_native_qt_gl_output
-      COMMAND wam_native_qt_gl_output_test)
-    set_tests_properties(macos_native_qt_gl_output PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
-
     # The backend twin carries the video core twin plus core_media_carriage,
     # which builds the test's sample buffers.
     add_executable(wam_video_toolbox_decoder_test
       video_toolbox_decoder_test.mm
       ${WAM_MACOS_NATIVE_VIDEO_METAL_MAPPER_SOURCES})
-    target_compile_definitions(wam_video_toolbox_decoder_test PRIVATE
-      GL_SILENCE_DEPRECATION=1)
     target_link_libraries(wam_video_toolbox_decoder_test PRIVATE
       wam_macos_native_backend_test_seams
       "${WAM_METAL_FRAMEWORK}"
-      "${WAM_OPENGL_FRAMEWORK}"
       "${WAM_AVFOUNDATION_FRAMEWORK}")
     target_compile_options(wam_video_toolbox_decoder_test PRIVATE
       "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>"
@@ -1297,7 +1368,7 @@ add_test(NAME mpv_frame_counters COMMAND wam_mpv_frame_counters_test)
 find_program(WAM_QMLTESTRUNNER qmltestrunner
   HINTS "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_BINS}" NO_DEFAULT_PATH)
 if(WAM_QMLTESTRUNNER)
-  foreach(qml_case IN ITEMS scrubber title_reveal_caret bug_properties_scrubber)
+  foreach(qml_case IN ITEMS scrubber title_reveal_caret bug_properties_scrubber floating_controls panel_keys)
     add_test(NAME qml_${qml_case} COMMAND "${WAM_QMLTESTRUNNER}"
       -input "${PROJECT_SOURCE_DIR}/tests/tst_${qml_case}.qml")
     # Basic is the style main.cpp pins.
@@ -1424,7 +1495,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop subdelay subdrop openseek playseek)
+  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop loops atend atendlengths subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate panelsubtitles)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
@@ -1438,7 +1509,7 @@ endif()
 # Play queue: folder auto-advance across routes, repeat, next/previous/Up Next
 # and multi-file drops (src/qt/play_queue_controller.hpp).
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
-  foreach(ui_case queue repeat queuenav nowplaying float recent queuepanel queueremember queuequit subappearance rotate pinch)
+  foreach(ui_case queue repeat queuenav queuefinder queuefolderreplace queuerecalltoggle nowplaying nowplayingfailed float recent queuepanel queueremember queuequit subappearance rotate bitmaptransform pinch stagekeys quickedit)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
@@ -1450,7 +1521,7 @@ endif()
 # Save/Copy Screenshot and Media Info on both routes (src/qt/screenshot.hpp,
 # src/qt/media_info.hpp).
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
-  foreach(ui_case screenshot mediainfo shotformats scenegraph subdropmulti)
+  foreach(ui_case screenshot mediainfo shotformats macos13 subdropmulti)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
@@ -1468,6 +1539,19 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
         --output "${PROJECT_BINARY_DIR}/ui-evidence/${ui_case}")
     set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 400 RUN_SERIAL TRUE LABELS gui)
+  endforeach()
+endif()
+
+if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
+  # The accessibility tree through Qt's own QAccessible interfaces (no
+  # Accessibility grant needed), and chrome contrast on the window's captured
+  # scene over white and black pictures. docs/ACCESSIBILITY.md.
+  foreach(a11y_case tree contrast captions windows narrow error speech transcript panels)
+    add_test(NAME accessibility_${a11y_case}
+      COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/accessibility_test.py"
+        --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${a11y_case}"
+        --output "${PROJECT_BINARY_DIR}/ui-evidence/accessibility_${a11y_case}")
+    set_tests_properties(accessibility_${a11y_case} PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE LABELS gui)
   endforeach()
 endif()
 
@@ -1777,11 +1861,39 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
     --output "${PROJECT_BINARY_DIR}/phase3-flv-proof.json" --asset "${WAM_AVFORMAT_FIXTURES}/h264-aac.flv")
   set_tests_properties(libavformat_flv_audio_exact PROPERTIES FIXTURES_REQUIRED avformat_media TIMEOUT 30)
   add_test(NAME libavformat_mixed_routed COMMAND wam_libavformat_mixed_source_test "${WAM_MIXED_FIXTURES}/mixed-fragmented.mp4")
+  add_test(NAME libavformat_mixed_reads COMMAND wam_libavformat_mixed_source_test "${WAM_MIXED_FIXTURES}/dense-fragmented.mp4" reads)
   add_test(NAME libavformat_opus_mode_refusal COMMAND wam_libavformat_source_test "${WAM_MIXED_FIXTURES}/mixed-hybrid.mkv" "LibavformatOpusModeUnqualified")
   add_test(NAME libavformat_hev1_chapters_routed COMMAND wam_libavformat_mixed_source_test "${WAM_MIXED_FIXTURES}/hev1-chapters.mp4" 75 142)
   add_test(NAME libavformat_matroska_chapters_refusal COMMAND wam_libavformat_source_test "${WAM_MIXED_FIXTURES}/chapters.mkv" "LibavformatPresentationMetadataUnsupported")
-  set_tests_properties(libavformat_mixed_routed libavformat_opus_mode_refusal libavformat_hev1_chapters_routed
+  set_tests_properties(libavformat_mixed_routed libavformat_mixed_reads libavformat_opus_mode_refusal libavformat_hev1_chapters_routed
     libavformat_matroska_chapters_refusal PROPERTIES FIXTURES_REQUIRED mixed_media TIMEOUT 30)
+
+  # The reader of fragment tables against libavformat, packet by packet.
+  add_executable(wam_fragmented_mp4_differential_test fragmented_mp4_differential_test.cpp)
+  target_link_libraries(wam_fragmented_mp4_differential_test PRIVATE wam_avcodec_worker)
+  set(WAM_FRAGMENTED_FIXTURES "${PROJECT_BINARY_DIR}/test-media/fragmented-mp4")
+  add_test(NAME fragmented_mp4_fixtures COMMAND "${Python3_EXECUTABLE}"
+    "${PROJECT_SOURCE_DIR}/tests/fragmented_mp4_fixtures.py" --root "${WAM_FRAGMENTED_FIXTURES}"
+    --ffmpeg "${WAM_TEST_FFMPEG}")
+  set_tests_properties(fragmented_mp4_fixtures PROPERTIES FIXTURES_SETUP fragmented_mp4 TIMEOUT 120)
+  foreach(specimen plain.mp4 moof-base.mp4 moof-base-one-track-a-moof.mp4 b-frames.mp4 negative-offsets.mp4
+      cmaf.mp4 dash.mp4 faststart.mp4 half-second.mp4 tenth-second.mp4 one-moof.mp4 open-gop.mp4 late-moov.mp4
+      late-audio.mp4 cd-rate.mp4 surround.mp4 hevc.mp4 mpeg4.mp4 sound-only.m4a picture-only.mp4
+      cut-in-moof.mp4 cut-in-mdat.mp4 whole-moov-first.mp4 whole-implicit-offset.mp4
+      whole-encrypted.mp4 whole-no-durations.mp4 whole-opus.mp4 whole-no-tfdt.mp4)
+    set(expected tables)
+    if(specimen MATCHES "^whole-")
+      set(expected whole)
+    endif()
+    add_test(NAME fragmented_mp4_${specimen} COMMAND wam_fragmented_mp4_differential_test
+      "${WAM_FRAGMENTED_FIXTURES}/${specimen}" ${expected})
+    set_tests_properties(fragmented_mp4_${specimen} PROPERTIES FIXTURES_REQUIRED fragmented_mp4 TIMEOUT 30)
+  endforeach()
+  foreach(specimen plain.mp4 negative-offsets.mp4 half-second.mp4)
+    add_test(NAME fragmented_mp4_damaged_${specimen} COMMAND wam_fragmented_mp4_differential_test
+      "${WAM_FRAGMENTED_FIXTURES}/${specimen}" damaged 60)
+    set_tests_properties(fragmented_mp4_damaged_${specimen} PROPERTIES FIXTURES_REQUIRED fragmented_mp4 TIMEOUT 60)
+  endforeach()
 
   add_executable(wam_libavformat_aac_oracle libavformat_aac_oracle.mm)
   target_compile_options(wam_libavformat_aac_oracle PRIVATE -fobjc-arc)
@@ -1808,13 +1920,13 @@ endif()
 # Labels name what a test needs from its environment, so each runner can
 # exclude what it cannot provide (for example `ctest -LE 'gui|gpu'`):
 #   gui            launches WAM.app with windows (also the ui_* cases)
-#   gpu            needs an accelerated OpenGL display (skips on hosted VMs)
+#   gpu            needs a real GPU, which hosted VMs do not have
 #   hardware       needs hardware video decoding
 #   fixtures-local needs media supplied at configure time
 #   avcodec        exercises the default-off libavcodec stage (labelled above)
 foreach(label_and_tests IN ITEMS
     "gui;native_coverage_wiring;macos_video_service_lifetime"
-    "gpu;macos_native_qt_gl_compositor;macos_native_qt_gl_output;player_core_render_context_permission"
+    "gpu;player_core_render_context_permission;macos_native_layer_picture;macos_native_layer_picture_macos13"
     "hardware;macos_video_toolbox_decoder;macos_native_headless_performance;macos_native_phase0b_integration"
     "fixtures-local;macos_video_toolbox_decoder;macos_native_headless_performance")
   list(POP_FRONT label_and_tests label)

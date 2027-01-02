@@ -135,6 +135,7 @@ class TrackDecoder {
   // Index of a cue whose stop time is not yet known.
   std::size_t openCue_{static_cast<std::size_t>(-1)};
   std::size_t indexBytes_{0};
+  std::uint64_t drawnPixels_{0};
   std::string error_;
   bool errorSet_{false};
 };

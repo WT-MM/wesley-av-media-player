@@ -28,6 +28,15 @@ AudioOutputModel::AudioOutputModel(std::unique_ptr<AudioDeviceSystem> system,
                                    QString uid, QString name, QObject *parent)
     : QObject(parent), system_(std::move(system)),
       selected_uid_(std::move(uid)), selected_name_(std::move(name)) {
+  // System Default is already "auto"/0 on both engines. A saved device,
+  // however, must be resolved before the first file can start playing.
+  if (!selected_uid_.isEmpty())
+    startMonitoring();
+}
+
+void AudioOutputModel::startMonitoring() {
+  if (settled_)
+    return;
   if (system_)
     system_->watch([this] { refresh(); });
   // A saved choice whose device is absent at launch is followed quietly.
@@ -48,11 +57,14 @@ void AudioOutputModel::refresh() {
   }
   devices_ = std::move(next);
   default_uid_ = system_ ? system_->defaultOutputUid() : QString();
-  settle(settled_);
+  const bool first = !settled_;
   settled_ = true;
+  // Finding out which device System Default is does not move it: what plays
+  // already plays there.
+  settle(!first, first && selected_uid_.isEmpty());
 }
 
-void AudioOutputModel::settle(bool announce) {
+void AudioOutputModel::settle(bool announce, bool learning) {
   const auto found = std::find_if(devices_.begin(), devices_.end(), [this](const AudioOutputDevice &d) {
     return !selected_uid_.isEmpty() && d.uid == selected_uid_;
   });
@@ -62,7 +74,8 @@ void AudioOutputModel::settle(bool announce) {
   const bool was_missing = missing_;
   missing_ = !selected_uid_.isEmpty() && !present;
   const QString active = present ? selected_uid_ : QString();
-  const std::uint32_t native = present && system_ ? system_->deviceId(active) : 0;
+  const QString effective = present ? active : default_uid_;
+  const std::uint32_t native = system_ && !effective.isEmpty() ? system_->deviceId(effective) : 0;
   if (announce && missing_ && !was_missing)
     emit notice(QStringLiteral("“") + selected_name_ +
                 QStringLiteral("” is not connected — playing through System Default."));
@@ -72,7 +85,7 @@ void AudioOutputModel::settle(bool announce) {
   active_uid_ = active;
   native_device_ = native;
   emit changed();
-  if (moved)
+  if (moved && !learning)
     emit outputChanged();
 }
 
@@ -82,6 +95,7 @@ void AudioOutputModel::select(const QString &uid) {
     return;
   }
   if (!uid.isEmpty()) {
+    startMonitoring();
     const auto found = std::find_if(devices_.begin(), devices_.end(),
                                     [&](const AudioOutputDevice &d) { return d.uid == uid; });
     if (found == devices_.end()) {

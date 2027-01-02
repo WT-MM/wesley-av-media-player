@@ -119,7 +119,7 @@ void finishMacosVideoServices() noexcept {
              std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
       if (info(pid, current) && sameProcess(peer, current)) {
-        std::fprintf(stderr, "WAM: owned VideoToolbox service %d did not terminate\n", pid);
+        std::fprintf(stderr, "WAM: owned VideoToolbox service %d was still closing when WAM stopped waiting\n", pid);
       } else if (wamEnvironmentTruth("WAM_NATIVE_BENCHMARK_TELEMETRY")) {
         std::fprintf(stderr, "WAM: retired owned VideoToolbox service %d after media teardown\n", pid);
       }

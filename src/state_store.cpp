@@ -23,17 +23,24 @@ namespace {
 constexpr std::size_t kMaxLineBytes =
     4U * StateStore::kMaxSourceBytes + 160U;
 constexpr std::size_t kMaxRecords =
-    StateStore::kMaxPositions + StateStore::kMaxFileMemories +
+    StateStore::kMaxPositions + 2U * StateStore::kMaxFileMemories +
     StateStore::kMaxSavedQueue + 32U;
 
 // Two framing lines, up to seventeen settings and the recent-file list
-// must still fit when every variable-length cache is full.
+// must still fit when every variable-length cache is full. A file memory is
+// up to two records.
 static_assert(kMaxRecords >= 19U + StateStore::kMaxRecentFiles + StateStore::kMaxPositions +
-                             StateStore::kMaxFileMemories + StateStore::kMaxSavedQueue);
+                             2U * StateStore::kMaxFileMemories + StateStore::kMaxSavedQueue);
 // Keep the existing full position snapshot writable, even when each source
 // byte needs escaping. save() also checks the actual combined snapshot size.
 static_assert(StateStore::kMaxFileBytes >= (StateStore::kMaxPositions + 19U) *
                                            (2U * StateStore::kMaxSourceBytes + 128U));
+
+bool isLanguageCode(std::string_view code) {
+  return !code.empty() && code.size() <= 8 && std::all_of(code.begin(), code.end(), [](char c) {
+    return c == '-' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+  });
+}
 
 // What one memory costs against kMaxFileMemoryBytes: its key, its subtitle
 // file name and a fixed allowance for the numbers.
@@ -195,7 +202,7 @@ bool parseMemory(std::string_view line, PersistentState& state,
   if (!line.empty()) return false;
   memory.audio_track = static_cast<int>(std::clamp<long long>(audio, -1, kMaximumRememberedTrack));
   memory.audio_native_id = audio_id;
-  memory.subtitle = static_cast<FileMemory::Subtitle>(std::clamp(subtitle, 0, 3));
+  memory.subtitle = static_cast<FileMemory::Subtitle>(std::clamp(subtitle, 0, 4));
   memory.subtitle_index = subtitle_index;
   memory.subtitle_delay = delay;
   memory.volume = volume;
@@ -205,6 +212,22 @@ bool parseMemory(std::string_view line, PersistentState& state,
   memory_bytes += memoryBytes(source, memory);
   if (memory_bytes > StateStore::kMaxFileMemoryBytes) return false;
   state.file_memories.insert_or_assign(std::move(source), std::move(memory));
+  return true;
+}
+
+// The loop of a file whose `memory` record came before it.
+bool parseLoop(std::string_view line, PersistentState& state) {
+  std::string source;
+  double start = 0.0;
+  double end = 0.0;
+  if (!parseQuotedSource(line, source) || !parseNumber(takeToken(line), start) ||
+      !parseNumber(line, end))
+    return false;
+  const auto found = state.file_memories.find(source);
+  if (found == state.file_memories.end()) return true;
+  found->second.loop_start = start;
+  found->second.loop_end = end;
+  found->second = StateStore::clamped(std::move(found->second));
   return true;
 }
 
@@ -259,10 +282,12 @@ bool parseRecord(std::string_view line, PersistentState& state,
     state.preserve_pitch = value != 0;
     return true;
   }
-  if (key == "auto_advance") {
+  // Not the older `auto_advance`: it was on by default and always written, so
+  // it says nothing about what the user chose.
+  if (key == "at_end") {
     int value = 0;
     if (!parseNumber(line, value)) return false;
-    state.auto_advance = value != 0;
+    state.at_end = atEnd(value);
     return true;
   }
   if (key == "remember_volume" || key == "remember_speed") {
@@ -273,6 +298,7 @@ bool parseRecord(std::string_view line, PersistentState& state,
   }
   if (key == "memory")
     return parseMemory(line, state, memory_records, memory_bytes);
+  if (key == "loop") return parseLoop(line, state);
   if (key == "output_device") {
     std::string uid;
     std::string name;
@@ -292,6 +318,12 @@ bool parseRecord(std::string_view line, PersistentState& state,
     int value = 0;
     if (!parseNumber(line, value)) return false;
     state.scroll_gestures = value != 0;
+    return true;
+  }
+  if (key == "speak_subtitles") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    state.speak_subtitles = value != 0;
     return true;
   }
   if (key == "theme") {
@@ -322,6 +354,10 @@ bool parseRecord(std::string_view line, PersistentState& state,
     if (!parseNumber(line, value)) return false;
     state.subtitle_scale = std::clamp(value, kMinimumSubtitleScalePercent, kMaximumSubtitleScalePercent);
     return true;
+  }
+  if (key == "caption_translation") {
+    state.caption_translation = takeToken(line);
+    return isLanguageCode(state.caption_translation);
   }
   if (key == "subtitle_raise") {
     int value = 0;
@@ -533,8 +569,10 @@ bool StateStore::save() const {
     output << "preserve_pitch " << (snapshot.preserve_pitch ? 1 : 0) << '\n';
     output << "scroll_gestures " << (snapshot.scroll_gestures ? 1 : 0)
            << '\n';
+    output << "speak_subtitles " << (snapshot.speak_subtitles ? 1 : 0)
+           << '\n';
     output << "max_volume " << snapshot.maximum_volume << '\n';
-    output << "auto_advance " << (snapshot.auto_advance ? 1 : 0) << '\n';
+    output << "at_end " << static_cast<int>(snapshot.at_end) << '\n';
     output << "remember_volume " << (snapshot.remember_volume ? 1 : 0) << '\n';
     output << "remember_speed " << (snapshot.remember_speed ? 1 : 0) << '\n';
     if (!snapshot.output_device_uid.empty() &&
@@ -547,6 +585,8 @@ bool StateStore::save() const {
       output << "recent " << std::quoted(source) << '\n';
     output << "subtitle_scale " << snapshot.subtitle_scale << '\n';
     output << "subtitle_raise " << snapshot.subtitle_raise << '\n';
+    if (isLanguageCode(snapshot.caption_translation))
+      output << "caption_translation " << snapshot.caption_translation << '\n';
     if (snapshot.remember_queue) output << "remember_queue 1\n";
     if (!snapshot.saved_queue.empty())
       output << "queue_current " << snapshot.saved_queue_current << '\n';
@@ -562,6 +602,9 @@ bool StateStore::save() const {
              << m.audio_native_id << ' ' << static_cast<int>(m.subtitle) << ' '
              << m.subtitle_index << ' ' << m.subtitle_delay << ' ' << m.volume << ' '
              << m.speed << ' ' << std::quoted(m.subtitle_file) << '\n';
+      if (m.loop_end > 0.0)
+        output << "loop " << std::quoted(entry->first) << ' ' << m.loop_start << ' '
+               << m.loop_end << '\n';
     }
     output << kSnapshotEnd << '\n';
     output.close();
@@ -611,14 +654,15 @@ void StateStore::forget(const std::string& source) { state_.positions.erase(sour
 FileMemory StateStore::clamped(FileMemory m) {
   m.audio_track = std::clamp(m.audio_track, -1, kMaximumRememberedTrack);
   if (m.audio_track < 0) m.audio_native_id = 0;
-  if (m.subtitle < FileMemory::Subtitle::Unset || m.subtitle > FileMemory::Subtitle::File)
+  if (m.subtitle < FileMemory::Subtitle::Unset || m.subtitle > FileMemory::Subtitle::ClosedCaptions)
     m.subtitle = FileMemory::Subtitle::Unset;
   m.subtitle_index = std::clamp(m.subtitle_index, 0, kMaximumRememberedTrack);
-  // Only a plain name in the media's own folder, as the sidecar search finds.
-  if (m.subtitle != FileMemory::Subtitle::File ||
-      m.subtitle_file.find_first_of("/\\") != std::string::npos ||
+  // Keep adjacent files relocatable. Other explicit choices use the full path.
+  const bool absolute = absoluteQueuePath(m.subtitle_file);
+  if (m.subtitle != FileMemory::Subtitle::File || !lineSafeSource(m.subtitle_file) ||
+      (!absolute && m.subtitle_file.find_first_of("/\\") != std::string::npos) ||
       m.subtitle_file == "." || m.subtitle_file == ".." ||
-      m.subtitle_file.size() > 255U)
+      m.subtitle_file.size() > (absolute ? kMaxSourceBytes : 255U))
     m.subtitle_file.clear();
   if (m.subtitle == FileMemory::Subtitle::File && m.subtitle_file.empty())
     m.subtitle = FileMemory::Subtitle::Unset;
@@ -631,6 +675,9 @@ FileMemory StateStore::clamped(FileMemory m) {
   m.speed = std::isfinite(m.speed) && m.speed > 0.0
                 ? std::clamp(m.speed, kMinimumRememberedSpeed, kMaximumRememberedSpeed)
                 : 0.0;
+  if (!std::isfinite(m.loop_start) || !std::isfinite(m.loop_end) || m.loop_start < 0.0 ||
+      m.loop_end <= m.loop_start)
+    m.loop_start = m.loop_end = -1.0;
   return m;
 }
 

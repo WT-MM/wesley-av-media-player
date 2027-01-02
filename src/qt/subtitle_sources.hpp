@@ -1,5 +1,6 @@
 #pragma once
 
+#include "qt/file_work.hpp"
 #include "media/live_caption_feed.hpp"
 #include "media/matroska_subtitles.hpp"
 #include "media/mp4_subtitles.hpp"
@@ -11,11 +12,13 @@
 #include <QVariantList>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
-#include <thread>
-#include <variant>
+#include <functional>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace wam::qt {
@@ -77,7 +80,10 @@ public:
     // A/53 SEI). Not a track and not a file: the cues come from the live
     // caption feed as the pictures are presented.
     bool closedCaptions{false};
+    // A track this player made (captions, a translation): its complete cues so
+    // far, and the number updateGenerated knows it by.
     std::shared_ptr<const std::vector<media::subtitles::Cue>> generatedCues;
+    quint64 generatedKey{0};
     std::filesystem::path filePath;
 
     [[nodiscard]] bool isBitmap() const noexcept {
@@ -104,8 +110,16 @@ public:
   int addFileSource(const std::filesystem::path &path, Origin origin,
                     const QString &label, std::int64_t mpvSid);
 
-  int updateGenerated(const std::filesystem::path& path,
-      std::shared_ptr<const std::vector<media::subtitles::Cue>> cues, bool committed);
+  // Adds the generated track `key`, or replaces its cues. `path` is the file it
+  // was saved to, which then lists once; empty while there is none.
+  int updateGenerated(quint64 key, const std::filesystem::path &path,
+                      const QString &label, const QString &language,
+                      std::shared_ptr<const std::vector<media::subtitles::Cue>> cues);
+  [[nodiscard]] int idForGenerated(quint64 key) const noexcept;
+  void removeSource(int id);
+  // A source's own cues, read where it is called: a worker.
+  [[nodiscard]] static media::matroska::SubtitleTrackLoad readCues(const Source &source,
+                                                                  media::CancellationToken token);
   bool activeIsGenerated() const noexcept {
     const auto* source = find(active_id_);
     return source && bool(source->generatedCues);
@@ -118,7 +132,10 @@ public:
       std::shared_ptr<media::captions::LiveCaptionFeed> feed) noexcept {
     caption_feed_ = std::move(feed);
   }
-  [[nodiscard]] bool hasClosedCaptionsSource() const noexcept;
+  [[nodiscard]] int closedCaptionsId() const noexcept;
+  [[nodiscard]] bool hasClosedCaptionsSource() const noexcept {
+    return closedCaptionsId() != kOffId;
+  }
   // Appends the source (an embedded one, so a rebuild of the embedded list
   // drops it and the controller re-adds it while captions are still seen).
   void addClosedCaptionsSource();
@@ -139,6 +156,11 @@ public:
   // default track, then nothing. Returns kOffId when the container asserts
   // neither -- which is the common case and is why subtitles start off.
   [[nodiscard]] int containerPreferredId() const noexcept;
+  // For "Prefer closed captions and SDH": the track in the best of the user's
+  // `languages`, one for the hard of hearing before a plain one; failing that
+  // an SDH/CC track that does not say its language. Never a foreign track,
+  // and never a forced one. kOffId when there is nothing.
+  [[nodiscard]] int accessiblePreferredId(const QStringList &languages) const;
 
   [[nodiscard]] int activeId() const noexcept { return active_id_; }
   // Selects without loading; the caller decides whether cues are needed.
@@ -158,17 +180,22 @@ public:
   // ---------------------------------------------------------------------
 
   // Starts (or replaces) the background load for `id`. Any load in flight is
-  // cancelled and joined first, so at most one worker exists at a time.
-  void beginNativeLoad(int id);
+  // cancelled first. Only the newest selection can publish cues. A Matroska
+  // track publishes several times, with the captions around `seconds` first.
+  void beginNativeLoad(int id, double seconds = 0.0);
   void cancelNativeLoad();
   void discardLoadedCues();
   [[nodiscard]] bool loading() const noexcept {
-    return std::holds_alternative<LoadRunning>(load_);
+    return bool(cancel_);
   }
 
   // Text for a media time in seconds, or an empty string. Cheap: the previous
   // index is used as a hint, so steady playback costs two comparisons.
   [[nodiscard]] QString textAt(double seconds) noexcept;
+  // When the line (or picture) on screen at `seconds` starts and ends.
+  // std::nullopt with none there, and for the live caption feed, whose line
+  // has no end until the next one comes.
+  [[nodiscard]] std::optional<std::pair<double, double>> rangeAt(double seconds) const;
   // Drops the cue lookup hint, so the next lookup is a fresh search. Called on
   // a seek; not required for correctness (a wrong hint is always safe) but it
   // keeps the backwards case off the slow path.
@@ -207,10 +234,11 @@ public:
   // costs a lookup and a comparison.
   [[nodiscard]] const BitmapFrame &bitmapFrameAt(double seconds);
 
-  // Load a sidecar file's cues synchronously. Subtitle files are small enough
-  // that a worker would only add a race; a media container is not, which is
-  // why the embedded path is asynchronous and this one is not.
-  bool loadFileCues(const std::filesystem::path &path, QString *error);
+  // findSidecars() on a worker, plus `remembered` (a file from anywhere, or
+  // empty) when it is still there.
+  void discoverSidecars(const std::filesystem::path &media,
+                        const std::filesystem::path &remembered,
+                        std::function<void(std::vector<std::filesystem::path>)> ready);
 
   // A sidecar subtitle file by name: .srt, .vtt, .ass or .ssa (any case).
   [[nodiscard]] static bool isSubtitleFileName(const std::filesystem::path &path);
@@ -241,19 +269,17 @@ signals:
   void cuesChanged();
   void loadingChanged();
   void loadFailed(const QString &reason);
+  // The track loaded, with something the user should know about it.
+  void loadNotice(const QString &notice);
 
 private:
-  void applyLoad(std::uint64_t generation,
-                 media::matroska::SubtitleTrackLoad load);
-  void applyBitmapLoad(std::uint64_t generation,
-                       media::matroska::BitmapSubtitleTrackLoad load);
+  void readMatroska(std::shared_ptr<media::matroska::SubtitleTrackReader> track,
+                    media::subtitles::BitmapCodec bitmapCodec, std::chrono::milliseconds budget);
+  void applyLoad(media::matroska::SubtitleTrackLoad load);
+  void applyBitmapLoad(media::matroska::BitmapSubtitleTrackLoad load);
   void clearBitmapCues();
   void composeBitmapFrame();
-  // Running -> Idle: joins the worker and announces the change. No-op when idle.
   void endLoad();
-  // Whether a delivered result belongs to the running load; if so the load
-  // ends here and the caller applies the result.
-  [[nodiscard]] bool acceptLoad(std::uint64_t generation);
 
   std::vector<Source> sources_;
   int active_id_{kOffId};
@@ -278,19 +304,10 @@ private:
   BitmapFrame bitmap_frame_;
   quint64 bitmap_serial_{0};
 
-  // The native load lane: idle, or one worker loading one generation. The
-  // worker is always joined before it is replaced or destroyed -- a detached
-  // thread holding `this` is the one way this lane could outlive its window.
-  // A generation lives only as long as its Running state, so a result that
-  // arrives after a cancel or a newer load matches nothing and is dropped.
-  struct LoadIdle {};
-  struct LoadRunning {
-    std::uint64_t generation{0};
-    std::shared_ptr<std::atomic<bool>> cancel;
-    std::thread worker;
-  };
-  std::variant<LoadIdle, LoadRunning> load_;
-  std::uint64_t last_generation_{0};
+  LatestFileRead discovery_;
+  LatestFileRead cue_read_;
+  std::shared_ptr<std::atomic<bool>> cancel_;
+
 };
 
 }  // namespace wam::qt

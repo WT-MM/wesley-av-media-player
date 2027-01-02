@@ -102,7 +102,6 @@ public:
   [[nodiscard]] bool nativeOwnsTransport() const noexcept override {
     return macos::NativePlaybackOwner::nativeOwnsTransport();
   }
-  [[nodiscard]] bool presentsOutsideScene() const noexcept override;
   [[nodiscard]] bool needsFallbackRenderContext() const noexcept override {
     return macos::NativePlaybackOwner::needsFallbackRenderContext();
   }
@@ -129,7 +128,7 @@ public:
                            double target,
                            bool fallbackInitialized) noexcept override;
 
-  [[nodiscard]] QImage captureVideoFrame(QString *why) override;
+  [[nodiscard]] VideoFrameTask captureVideoFrame(QString *why) override;
   [[nodiscard]] std::shared_ptr<const media::MediaSourceDescriptor>
   mediaDescriptor() const override;
   [[nodiscard]] QString fallbackReason() const override {
@@ -138,9 +137,13 @@ public:
   void attachSurface(MpvVideoItem *item) noexcept override;
   void detachSurface(MpvVideoItem *item) noexcept override;
   [[nodiscard]] AudioTrackProbe audioTrackProbe() const noexcept override;
-  void setAudioOutputDevice(std::uint32_t device) noexcept override;
+  [[nodiscard]] OutputDevice sessionOutput() const noexcept override {
+    return nativeOutputDevice();
+  }
 
 private:
+  struct FramePicture;
+  [[nodiscard]] static QImage render(const FramePicture &picture, QString *why);
   void publishDiagnostic(const ::wam::macos::NativeMediaSessionDiagnostic &) override;
   QString sourceFailureDetail_;
   // Why the current open went to the compatibility route (Media Info).

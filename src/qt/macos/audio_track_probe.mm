@@ -169,16 +169,15 @@ std::vector<AudioTrackInfo> transportStreamTracks(const std::filesystem::path &p
   ts::MpegTsFraming framing;
   if (!ts::detectMpegTsFraming(bytes, reader->size(), framing))
     return {};
-  const std::size_t prefix = framing.timestampedPackets ? 4 : 0;
   ts::SectionAssembler pat;
   std::optional<ts::ProgramAssociationTable> programs;
   std::vector<std::pair<std::uint16_t, ts::SectionAssembler>> pmts;
   std::vector<std::pair<std::uint16_t, ts::ProgramMapTable>> parsed;
   for (std::size_t at = framing.firstSyncOffset;
-       at + prefix + ts::kTsPacketBytes <= bytes.size(); at += framing.packetStride) {
+       at + ts::kTsPacketBytes <= bytes.size(); at += framing.packetStride) {
     if (token.cancelled())
       return {};
-    const auto packet = std::span<const std::byte>(bytes).subspan(at + prefix, ts::kTsPacketBytes);
+    const auto packet = std::span<const std::byte>(bytes).subspan(at, ts::kTsPacketBytes);
     ts::TsPacketHeader header;
     if (ts::decodeTsPacket(packet, header) != ts::TsPacketStatus::Ok || !header.hasPayload)
       continue;
@@ -241,9 +240,9 @@ std::vector<AudioTrackInfo> transportStreamTracks(const std::filesystem::path &p
   // listed PID to get its channel count without needing a decoder.
   std::size_t missing = result.size();
   for (std::size_t at = framing.firstSyncOffset; missing &&
-       at + prefix + ts::kTsPacketBytes <= bytes.size(); at += framing.packetStride) {
+       at + ts::kTsPacketBytes <= bytes.size(); at += framing.packetStride) {
     if (token.cancelled()) return {};
-    const auto packet = std::span<const std::byte>(bytes).subspan(at + prefix, ts::kTsPacketBytes);
+    const auto packet = std::span<const std::byte>(bytes).subspan(at, ts::kTsPacketBytes);
     ts::TsPacketHeader header;
     if (ts::decodeTsPacket(packet, header) != ts::TsPacketStatus::Ok || !header.payloadUnitStart ||
         !header.hasPayload) continue;

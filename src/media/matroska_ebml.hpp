@@ -121,9 +121,21 @@ struct ParseOptions {
   static constexpr std::size_t kHardMaximumLaceFrames{256};
   static constexpr std::size_t kHardMaximumReferenceBlocks{16};
   static constexpr std::size_t kHardMaximumCueTrackPositionsPerPoint{64};
-  static constexpr std::size_t kHardMaximumCues{65'536};
+  // A cue position takes some 400 bytes while the Cues are read. A parse keeps
+  // at most one for every 256 bytes of the file, less than any key frame takes,
+  // so a hostile file costs little more memory than its own size, and never
+  // more than the ceiling: five hours of nothing but key frames.
+  static constexpr std::size_t kMinimumCueBudget{65'536};
+  static constexpr std::size_t kHardMaximumCues{1'048'576};
   static constexpr std::size_t kHardMaximumSeekEntries{4'096};
-  static constexpr std::size_t kHardMaximumElements{1'000'000};
+  // One parse may visit an element for every two bytes of the file, which is
+  // the least an element takes. An intact file never needs that many, however
+  // long it is: its Blocks take seven bytes and more, and are walked three
+  // times at most. It keeps a hostile file, whose Cues may ask for the same
+  // Cluster again and again, linear in its size. The ceiling is a day at 1,000
+  // Blocks a second, walked three times.
+  static constexpr std::size_t kMinimumElementBudget{1'000'000};
+  static constexpr std::size_t kHardMaximumElements{256'000'000};
   static constexpr std::uint64_t kHardMaximumEncodedBlockBytes{
       512ULL * 1024ULL * 1024ULL};
   static constexpr std::uint32_t kHardMaximumDocuments{4};
@@ -151,7 +163,8 @@ struct ParseOptions {
       kHardMaximumCueTrackPositionsPerPoint};
   std::size_t maximumCues{kHardMaximumCues};
   std::size_t maximumSeekEntries{kHardMaximumSeekEntries};
-  std::size_t maximumElements{kHardMaximumElements};
+  // Zero asks for the whole budget of the file.
+  std::size_t maximumElements{0};
   std::uint32_t maximumDocuments{kHardMaximumDocuments};
   // Targeted Cluster callers supply the constraints collected from Tracks.
   // Full-document parsing populates the same fixed table internally.
@@ -165,19 +178,16 @@ struct ParseOptions {
   // A CueTrackPositions entry names a random access point for exactly ONE
   // track. Proving one costs a walk from its Cluster's data start to the
   // CueRelativePosition it names, which for a subtitle cue is typically deep
-  // in the Block chain. On a subtitle-heavy file those proofs can dominate
-  // preparation's reads, for an index the demuxer never builds.
+  // in the Block chain. Muxers index every caption, so on a subtitle-heavy file
+  // those cues outnumber the others, for an index the demuxer never builds.
   //
-  // Setting this false, WITH trackConstraints supplied, keeps every cheap
-  // check (the cue's track must be a declared track, its CueClusterPosition
-  // must name a real Cluster, its bounds must hold) and skips only the
-  // in-Cluster child proof and the target Block parse for a cue whose
-  // TrackConstraint says selected == false. Such a cue is emitted with no
-  // absoluteBlockOffset, which already means "not checked".
-  //
-  // Default true: a caller that has not said which tracks it will read gets
-  // every cue proven.
-  bool proveUnselectedTrackCues{true};
+  // Setting this false, WITH trackConstraints supplied, passes over a cue whose
+  // TrackConstraint says selected == false: it is neither kept, proven nor
+  // emitted, and does not count against maximumCues.
+  bool visitUnselectedTrackCues{true};
+  // False skips the Cues element like any other the caller has no use for, so
+  // that neither its faults nor its size end the walk.
+  bool visitCues{true};
   // Collect ChapterFeatures::atoms (the chapter reader; the demuxer only
   // needs the ordered/linked refusal facts and leaves this off).
   bool collectChapterAtoms{false};

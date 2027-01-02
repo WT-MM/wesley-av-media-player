@@ -10,6 +10,7 @@
 
 #if defined(Q_OS_MACOS)
 #include "macos_window_chrome.hpp"
+#include "termination_signal.hpp"
 #endif
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
 #include "platform/macos/native_embedding_support.hpp"
@@ -23,11 +24,16 @@
 #include <QQmlEngine>
 #include <QQuickWindow>
 #include <QRect>
+#include <QScopedValueRollback>
 #include <QScreen>
 #include <QVariant>
 #include <QVariantMap>
 #include <QStyleHints>
+#include <QTime>
 #include <QTimer>
+
+#include <QtQuick/private/qaccessiblequickitem_p.h>
+#include <QtQuick/private/qquickitem_p.h>
 
 #include <algorithm>
 #include <utility>
@@ -145,6 +151,10 @@ PlayerWindow::PlayerWindow(WindowManager &manager, QQmlComponent &component,
 #endif
 
   wireResumeTracking();
+  connect(controller_, &PlayerController::hasMediaChanged, this, [this] {
+    if (!controller_->hasMedia())
+      manager_.retargetNowPlaying(this);
+  });
   connect(controller_, &PlayerController::playingChanged, this, [this] {
     if (controller_->playing())
       manager_.notePlaying(this);
@@ -220,6 +230,10 @@ bool PlayerWindow::open(const QUrl &source) {
 void PlayerWindow::raiseWindow() {
   if (window_ == nullptr)
     return;
+#if defined(Q_OS_MACOS)
+  // Qt raises only a window AppKit calls visible, which none is after Cmd-H.
+  ::wam::macos_window_chrome::unhideApplication();
+#endif
   window_->show();
 #if defined(Q_OS_MACOS)
   // Quiet test windows stay behind the active application. Benchmarks that
@@ -276,7 +290,7 @@ void PlayerWindow::rememberTrackedPosition() {
 
 void PlayerWindow::applyPendingResume() {
   const QString &tracked_local_source = resume_tracker_.snapshot().local_source;
-  if (!pending_resume_ || tracked_local_source.isEmpty() ||
+  if (!pending_resume_ || controller_->loading() || tracked_local_source.isEmpty() ||
       controller_->duration() <= 0.0)
     return;
   // Wait for the transport to actually be running. Duration and source both
@@ -302,13 +316,31 @@ void PlayerWindow::applyPendingResume() {
   // PlayerController::exactNativeSeekTarget's job and only its job; the guard
   // above already holds this value strictly inside the duration.
   controller_->seekTo(position);
+  resuming_to_ = position;
+}
+
+void PlayerWindow::announceResume(double position) {
+  if (!resuming_to_ || position < *resuming_to_ - 0.5)
+    return;
+  resuming_to_.reset();
+  const QTime clock = QTime(0, 0).addSecs(static_cast<int>(position));
+  controller_->announce(QStringLiteral("Resumed at ") +
+                            clock.toString(clock.hour() > 0 ? QStringLiteral("h:mm:ss") : QStringLiteral("m:ss")),
+                        QStringLiteral("startOver"));
 }
 
 void PlayerWindow::wireResumeTracking() {
   connect(controller_, &PlayerController::positionChanged, this, [this] {
+    // During native preflight the URL is already new, but the old transport
+    // can still publish positions. They do not belong in the incoming bookmark.
+    if (controller_->loading())
+      return;
     const double position = controller_->position();
     if (position > 0.0) {
+      announceResume(position);
       applyPendingResume();
+      if (!pending_resume_ && !resuming_to_)
+        controller_->announceRestoredLoop();
       resume_tracker_.observePosition(position);
       if (!resume_tracker_.snapshot().local_source.isEmpty())
         manager_.requestCheckpoint();
@@ -356,6 +388,7 @@ void PlayerWindow::wireResumeTracking() {
 #endif
     }
     pending_resume_.reset();
+    resuming_to_.reset();
     const double remembered =
         tracked_local_source.isEmpty()
             ? 0.0
@@ -368,8 +401,75 @@ void PlayerWindow::wireResumeTracking() {
   // A seek the user makes before the resume could apply is the position they
   // want; the remembered one must not override it when playback starts.
   connect(controller_, &PlayerController::seekRequested, this,
-          [this] { pending_resume_.reset(); });
+          [this] {
+            pending_resume_.reset();
+            resuming_to_.reset();
+          });
 }
+
+// The Cocoa bridge drops what Qt marks `offscreen`, so VoiceOver could not
+// reach the scrolled-away half of a panel. Inside an item with
+// `accessibleKeepsChildren: true` every descendant is reported on-screen, and
+// the panel scrolls a focused control into view (QuickEditSheet.qml).
+namespace {
+
+class KeptInTreeItem final : public QAccessibleQuickItem {
+public:
+  using QAccessibleQuickItem::QAccessibleQuickItem;
+  QAccessible::State state() const override {
+    QAccessible::State state = QAccessibleQuickItem::state();
+    state.offscreen = false;
+    return state;
+  }
+};
+
+bool insideKeepingContainer(const QQuickItem *item);
+
+QAccessibleInterface *keepScrolledChildren(const QString &, QObject *object) {
+  auto *item = qobject_cast<QQuickItem *>(object);
+  if (item == nullptr || !QQuickItemPrivate::get(item)->isAccessible ||
+      // Text fields get Qt's own text interfaces; none live in a kept panel.
+      item->inherits("QQuickTextInput") || item->inherits("QQuickTextEdit"))
+    return nullptr;
+  return insideKeepingContainer(item) ? new KeptInTreeItem(item) : nullptr;
+}
+
+bool insideKeepingContainer(const QQuickItem *item) {
+  for (const QQuickItem *ancestor = item->parentItem(); ancestor != nullptr;
+       ancestor = ancestor->parentItem())
+    if (ancestor->property("accessibleKeepsChildren").toBool())
+      return true;
+  return false;
+}
+
+// Items a window builds while accessibility is already active get their
+// interfaces during construction -- from Qt Quick's factory, re-installed
+// ahead of ours by that very window. Those are dropped here so the next
+// query builds ours.
+void reclaimKeptInTree(QQuickItem *item) {
+  if (item == nullptr)
+    return;
+  if (QQuickItemPrivate::get(item)->isAccessible &&
+      (insideKeepingContainer(item) || item->property("accessibleKeepsChildren").toBool())) {
+    QAccessibleInterface *iface = QAccessible::queryAccessibleInterface(item);
+    if (iface != nullptr && dynamic_cast<KeptInTreeItem *>(iface) == nullptr &&
+        !item->inherits("QQuickTextInput") && !item->inherits("QQuickTextEdit"))
+      QAccessible::deleteAccessibleInterface(QAccessible::uniqueId(iface));
+  }
+  for (QQuickItem *child : item->childItems())
+    reclaimKeptInTree(child);
+}
+
+// Call it after creating any window: Qt asks the newest factory first, and Qt
+// Quick installs its own again with every window.
+void installKeptInTreeFactory(QWindow *window = nullptr) {
+  QAccessible::removeFactory(keepScrolledChildren);
+  QAccessible::installFactory(keepScrolledChildren);
+  if (auto *quick = qobject_cast<QQuickWindow *>(window); quick != nullptr && QAccessible::isActive())
+    reclaimKeptInTree(quick->contentItem());
+}
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // WindowManager
@@ -378,16 +478,37 @@ void PlayerWindow::wireResumeTracking() {
 WindowManager::WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
                              QObject *parent)
     : QObject(parent), engine_(engine), store_(store), settings_(store) {
+#if defined(Q_OS_MACOS)
+  if (testSeams() == nullptr && !nowPlayingTestEnvironment())
+    settings_.setSystemRecentDocuments(macos_window_chrome::hasRecentDocuments,
+                                       macos_window_chrome::clearRecentDocuments);
+#endif
+  qApp->installEventFilter(this);
   engine.rootContext()->setContextProperty(QStringLiteral("appSettings"),
                                            &settings_);
+  engine.rootContext()->setContextProperty(QStringLiteral("captionModel"),
+                                           &caption_model_);
   connect(&settings_, &AppSettings::edited, this,
           &WindowManager::requestCheckpoint);
+  // Turning queue recall on takes the queue already on screen; from then on
+  // noteQueue follows its changes.
+  connect(&settings_, &AppSettings::rememberQueueChanged, this, [this] {
+    if (const PlayerWindow *window = focusedPlayerWindow())
+      settings_.noteQueue(window->queue()->queue().entries(), window->queue()->currentIndex());
+  });
   connect(&settings_, &AppSettings::appearanceChanged, this,
           &WindowManager::darkAppearanceChanged);
   // Under "System" the scheme follows the OS, so it changes without the
   // setting changing.
   connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
           &WindowManager::darkAppearanceChanged);
+  QAccessible::installActivationObserver(this);
+  refreshAccessibilityDisplay();
+#if defined(Q_OS_MACOS)
+  ::wam::macos_window_chrome::installAccessibilityDisplayObserver(
+      [this] { refreshAccessibilityDisplay(); });
+  ::wam::macos_window_chrome::installAccessibleValueDescriptions();
+#endif
   // A test launch gets the recording fake: a scripted run must never take
   // the owner's media keys or Now Playing, seams armed or not.
   now_playing_ = new NowPlayingBridge(
@@ -438,6 +559,10 @@ WindowManager::~WindowManager() {
   // Same reasoning as ~PlayerWindow: everything that resolves `appHost` out of
   // the QML root context has to be gone before this object is, or its bindings
   // re-evaluate against a half-destroyed manager on the way out.
+  QAccessible::removeActivationObserver(this);
+#if defined(Q_OS_MACOS)
+  ::wam::macos_window_chrome::installAccessibilityDisplayObserver({});
+#endif
   closeAllWindows();
   delete preferences_;
   preferences_ = nullptr;
@@ -471,6 +596,7 @@ PlayerWindow *WindowManager::createWindow() {
     return nullptr;
   }
 
+  installKeptInTreeFactory(window->window());
   PlayerWindow *previous = last_created_;
   windows_.append(window);
   last_created_ = window;
@@ -496,6 +622,13 @@ PlayerWindow *WindowManager::createWindow() {
   }
 
   applyAudioOutput(window);
+  // Not at launch, where CoreAudio's first answer is slow. But a file playing
+  // through System Default has to follow it, whether or not the menu opens.
+  connect(window->controller(), &PlayerController::loadingChanged, audio_output_,
+          [this, controller = window->controller()] {
+            if (!controller->loading() && controller->hasMedia())
+              audio_output_->startMonitoring();
+          });
   window->raiseWindow();
   noteFocused(window);
   return window;
@@ -546,6 +679,18 @@ void WindowManager::followNowPlaying(PlayerWindow *window) {
                        window != nullptr ? window->queue() : nullptr);
 }
 
+void WindowManager::retargetNowPlaying(PlayerWindow *previous) {
+  if (tearing_down_ || now_playing_->target() != previous->controller())
+    return;
+  PlayerWindow *next = nullptr;
+  for (PlayerWindow *candidate : windows_) {
+    if (candidate != previous && candidate->controller()->hasMedia() &&
+        (!next || !next->controller()->playing() || candidate->controller()->playing()))
+      next = candidate;
+  }
+  followNowPlaying(next);
+}
+
 void WindowManager::notePlaying(PlayerWindow *window) { followNowPlaying(window); }
 
 void WindowManager::noteFocused(PlayerWindow *window) {
@@ -574,15 +719,7 @@ void WindowManager::noteClosed(PlayerWindow *window) {
     requestCheckpoint();
 
   windows_.removeAt(index);
-  if (now_playing_->target() == window->controller()) {
-    // Hand Now Playing to the newest window still playing, else the newest
-    // window, else nothing (which clears it).
-    PlayerWindow *next = windows_.isEmpty() ? nullptr : windows_.constLast();
-    for (PlayerWindow *candidate : windows_)
-      if (candidate->controller() != nullptr && candidate->controller()->playing())
-        next = candidate;
-    followNowPlaying(next);
-  }
+  retargetNowPlaying(window);
   if (last_created_ == window)
     last_created_ = windows_.isEmpty() ? nullptr : windows_.constLast();
   if (focused_.data() == window) {
@@ -594,6 +731,65 @@ void WindowManager::noteClosed(PlayerWindow *window) {
   // chrome bridge and the native playback session down, none of which may
   // unwind through AppKit's in-progress close.
   window->deleteLater();
+}
+
+bool WindowManager::eventFilter(QObject *watched, QEvent *event) {
+  bool hold = false;
+  if (event->type() == QEvent::Quit && watched == qApp) {
+    // Before any window closes: Qt closes them one by one on the way out.
+    hold = holdForJobs(nullptr);
+  } else if (event->type() == QEvent::Close) {
+    for (const PlayerWindow *window : windows_)
+      if (window->window() == watched) {
+        hold = holdForJobs(window);
+        break;
+      }
+  }
+  if (hold)
+    event->ignore();
+  return hold;
+}
+
+bool WindowManager::holdForJobs(const PlayerWindow *closing) {
+  if (stopping_jobs_ || tearing_down_)
+    return false;
+  // A logout, a shutdown, SIGTERM or a scripted launch has nobody to answer.
+  // Only a build with the test seams can be launched by a script.
+#if defined(WAM_NATIVE_BENCHMARK_TELEMETRY)
+  if (const TestSeams *seams = testSeams();
+      seams != nullptr ? !seams->jobPrompt : nowPlayingTestEnvironment())
+    return false;
+#endif
+#if defined(Q_OS_MACOS)
+  if (TerminationSignal::received() || macos_window_chrome::quitEndsSession())
+    return false;
+#endif
+  PlayerWindow *host = nullptr;
+  int jobs = 0;
+  for (PlayerWindow *window : windows_) {
+    const int running = window->controller()->exporting() + window->controller()->captioning();
+    if (running == 0 || (closing != nullptr && window != closing))
+      continue;
+    host = window;
+    jobs += running;
+  }
+  if (host == nullptr)
+    return false;
+  if (!host->window()->isActive())
+    host->raiseWindow();
+  return QMetaObject::invokeMethod(host->qmlRoot(), "askToStopJobs",
+                                   Q_ARG(QVariant, closing == nullptr),
+                                   Q_ARG(QVariant, jobs));
+}
+
+void WindowManager::stopJobs(QObject *root) {
+  // Both run to completion here: Qt delivers the close and quit events
+  // synchronously.
+  const QScopedValueRollback stopping(stopping_jobs_, true);
+  if (root == nullptr)
+    QCoreApplication::quit();
+  else if (auto *window = qobject_cast<QQuickWindow *>(root))
+    window->close();
 }
 
 void WindowManager::closeAllWindows() {
@@ -629,9 +825,34 @@ QObject *WindowManager::focusedWindowObject() const {
   return window == nullptr ? nullptr : window->qmlRoot();
 }
 
+void WindowManager::refreshAccessibilityDisplay() {
+  decltype(display_) next;
+  QVariantMap captions;
+#if defined(Q_OS_MACOS)
+  const auto system = ::wam::macos_window_chrome::accessibilityDisplayOptions();
+  next = {system.reduceMotion, system.reduceTransparency,
+          system.increaseContrast, system.differentiateWithoutColor};
+  captions = ::wam::macos_window_chrome::captionAppearance();
+#endif
+  if (next.reduceMotion == display_.reduceMotion &&
+      next.reduceTransparency == display_.reduceTransparency &&
+      next.increaseContrast == display_.increaseContrast &&
+      next.differentiateWithoutColor == display_.differentiateWithoutColor &&
+      captions == caption_appearance_)
+    return;
+  display_ = next;
+  caption_appearance_ = captions;
+  emit accessibilityChanged();
+}
+
 bool WindowManager::darkAppearance() const {
   return QGuiApplication::styleHints() != nullptr &&
          QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+}
+
+void WindowManager::keepInAccessibilityTree(QObject *container) {
+  if (QAccessible::isActive())
+    reclaimKeptInTree(qobject_cast<QQuickItem *>(container));
 }
 
 void WindowManager::showPreferences() {
@@ -650,16 +871,31 @@ void WindowManager::showPreferences() {
                  << component.errorString();
       return;
     }
+    installKeptInTreeFactory(preferences_);
   }
-  preferences_->show();
-#if defined(Q_OS_MACOS)
-  // Same rule as PlayerWindow::raiseWindow: a background test launch must
-  // never activate the app.
+  // A quiet seam launch (WAM_TEST_BACKGROUND) parks Preferences beside the
+  // parked player and never asks for activation, so a scripted round that
+  // opens it takes no focus and covers nothing on the live user's screen.
   if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
-    ::wam::macos_window_chrome::orderFrontWithoutActivating(preferences_);
+    preferences_->setFlag(Qt::WindowDoesNotAcceptFocus);
+    if (seams->geometry)
+      preferences_->setPosition(seams->geometry->topLeft());
+    preferences_->show();
+    preferences_->lower();
+    // After the show: AppKit constrains a frame onto the screen when it is
+    // ordered in, so the park is applied (and re-applied) once it is up.
+    if (seams->geometry) {
+      const QPoint parked = seams->geometry->topLeft();
+      QPointer<QWindow> prefs = preferences_;
+      for (int delay : {0, 200})
+        QTimer::singleShot(delay, this, [prefs, parked] {
+          if (prefs)
+            prefs->setPosition(parked);
+        });
+    }
     return;
   }
-#endif
+  preferences_->show();
   preferences_->raise();
   preferences_->requestActivate();
 }

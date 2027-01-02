@@ -70,6 +70,7 @@ protected:
   void setNativeMetricsEnabled(bool) noexcept;
   std::shared_ptr<const media::MediaSourceDescriptor> nativeDescriptor() const noexcept;
   double nativeSeekCeilingSeconds() const noexcept;
+  native_protocol::OutputDevice nativeOutputDevice() const noexcept;
   void drainCurrentObservations();
   struct ObservationBridge {
     NativePlaybackOwner* owner{nullptr};
@@ -100,6 +101,7 @@ protected:
     bool muted{false};
     bool bufferedStorage{false};
     std::optional<media::MediaTrackId> preferredAudio;
+    native_protocol::OutputDevice output;
   };
   std::optional<playback_router::Transition> beginNativePrepare(const playback_router::Action&);
   virtual std::optional<Preparation> preparationFor(native_protocol::SourceKey) = 0;

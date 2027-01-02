@@ -6,6 +6,7 @@
 #include <QStringList>
 #include <QUrl>
 
+#include <functional>
 #include <optional>
 
 namespace wam::qt {
@@ -38,13 +39,17 @@ class AppSettings final : public QObject {
   // horizontal = timeline sweep).
   Q_PROPERTY(bool scrollGesturesEnabled READ scrollGesturesEnabled WRITE
                  setScrollGesturesEnabled NOTIFY scrollGesturesEnabledChanged)
+  // Speak new subtitle lines through VoiceOver (see StateStore).
+  Q_PROPERTY(bool speakSubtitles READ speakSubtitles WRITE setSpeakSubtitles
+                 NOTIFY speakSubtitlesChanged)
   // The ceiling any window's volume may be raised to, normalized so 1.0 is
   // 100% (no amplification) and 4.0 is the engines' own gain ceiling.
   Q_PROPERTY(double maximumVolume READ maximumVolume WRITE setMaximumVolume
                  NOTIFY maximumVolumeChanged)
-  // At the end of a file opened on its own, play the next file in its folder.
-  Q_PROPERTY(bool autoAdvance READ autoAdvance WRITE setAutoAdvance NOTIFY
-                 autoAdvanceChanged)
+  // What the end of a video does: 0 stop, 1 play the next file in its folder,
+  // 2 loop (wam::AtEnd). Announced on every choice, also of the value it had:
+  // choosing takes over from a window's own Loop This Video or Repeat All.
+  Q_PROPERTY(int atEnd READ atEnd WRITE setAtEnd NOTIFY atEndChosen)
   // File > Open Recent: absolute local paths, newest first.
   Q_PROPERTY(QStringList recentFiles READ recentFiles NOTIFY recentFilesChanged)
   // Per-file memory restores volume / speed too (FileMemory; default off).
@@ -62,6 +67,9 @@ class AppSettings final : public QObject {
   Q_PROPERTY(int subtitleScaleStep READ subtitleScaleStep CONSTANT)
   Q_PROPERTY(int maximumSubtitleRaise READ maximumSubtitleRaise CONSTANT)
   Q_PROPERTY(int subtitleRaiseStep READ subtitleRaiseStep CONSTANT)
+  // The language captions are also translated into, as a code; "" for none.
+  Q_PROPERTY(QString captionTranslation READ captionTranslation WRITE setCaptionTranslation
+                 NOTIFY captionTranslationChanged)
   // Remember the play queue between launches (default off).
   Q_PROPERTY(bool rememberQueue READ rememberQueue WRITE setRememberQueue NOTIFY
                  rememberQueueChanged)
@@ -80,10 +88,16 @@ public:
   [[nodiscard]] bool windowHugsVideo() const;
   [[nodiscard]] bool preservePitch() const;
   [[nodiscard]] bool scrollGesturesEnabled() const;
+  [[nodiscard]] bool speakSubtitles() const;
   [[nodiscard]] double maximumVolume() const;
-  [[nodiscard]] bool autoAdvance() const;
+  [[nodiscard]] int atEnd() const;
   [[nodiscard]] QStringList recentFiles() const;
   void noteRecentFile(const QString &path);
+  void setSystemRecentDocuments(std::function<bool()> hasDocuments, std::function<void()> clear) {
+    has_system_recents_ = std::move(hasDocuments);
+    clear_system_recents_ = std::move(clear);
+  }
+  Q_INVOKABLE bool canClearRecentFiles() const;
   Q_INVOKABLE void clearRecentFiles();
   // Whether an Open Recent row is worth enabling. Paths under /Volumes
   // (external and network mounts) are assumed present rather than stat()ed
@@ -100,8 +114,9 @@ public:
   void setWindowHugsVideo(bool hugsVideo);
   void setPreservePitch(bool preserve);
   void setScrollGesturesEnabled(bool enabled);
+  void setSpeakSubtitles(bool speak);
   void setMaximumVolume(double maximum);
-  void setAutoAdvance(bool enabled);
+  void setAtEnd(int value);
   [[nodiscard]] int subtitleScale() const;
   [[nodiscard]] int subtitleRaise() const;
   void setSubtitleScale(int percent);
@@ -111,6 +126,8 @@ public:
   static constexpr int subtitleScaleStep() { return ::wam::kSubtitleScaleStepPercent; }
   static constexpr int maximumSubtitleRaise() { return ::wam::kMaximumSubtitleRaisePercent; }
   static constexpr int subtitleRaiseStep() { return ::wam::kSubtitleRaiseStepPercent; }
+  [[nodiscard]] QString captionTranslation() const;
+  void setCaptionTranslation(const QString &code);
   [[nodiscard]] bool rememberQueue() const;
   // Off also forgets the saved queue.
   void setRememberQueue(bool enabled);
@@ -143,17 +160,21 @@ signals:
   void windowHugsVideoChanged();
   void preservePitchChanged();
   void scrollGesturesEnabledChanged();
+  void speakSubtitlesChanged();
   void maximumVolumeChanged();
-  void autoAdvanceChanged();
+  void atEndChosen();
   void recentFilesChanged();
   void rememberVolumeChanged();
   void rememberSpeedChanged();
   void rememberQueueChanged();
   void subtitleAppearanceChanged();
+  void captionTranslationChanged();
   // Any persisted value changed; the store needs a checkpoint.
   void edited();
 
 private:
+  std::function<bool()> has_system_recents_;
+  std::function<void()> clear_system_recents_;
   ::wam::StateStore &store_;
 };
 

@@ -286,7 +286,12 @@ bool Decoder::init(const wam_wma_config& cfg) {
   else if (sample_rate1 >= 8000) sample_rate1 = 8000;
 
   float bps = float(cfg.bit_rate) / float(channels * sample_rate);
-  byte_offset_bits = log2_floor(unsigned(int(bps * frame_len / 8.0 + 0.5))) + 2;
+  // nAvgBytesPerSec is untrusted and reaches 2^35 bits/s, past int. Anything
+  // at or above 2^21 bytes per frame fails the byte_offset_bits check below
+  // anyway, so refuse it before the float-to-int conversion is undefined.
+  const double frame_bytes = bps * frame_len / 8.0 + 0.5;
+  if (!(frame_bytes < double(1 << 21))) return false;
+  byte_offset_bits = log2_floor(unsigned(int(frame_bytes))) + 2;
   if (byte_offset_bits + 3 > 25) return false;
 
   float bps1 = bps;
@@ -326,16 +331,19 @@ bool Decoder::init(const wam_wma_config& cfg) {
       for (int i = 0; i < n; i++) exponent_bands[k][i] = table[i];
       exponent_sizes[k] = n;
     } else {
-      int j = 0, lpos = 0;
+      int j = 0, lpos = 0, pos = 0;
       for (int i = 0; i < 25; i++) {
         int f = ff_wma_critical_freqs[i];
-        int pos = ((block * 2 * f) + (sample_rate << 1)) / (4 * sample_rate);
+        pos = ((block * 2 * f) + (sample_rate << 1)) / (4 * sample_rate);
         pos <<= 2;
         pos = std::min(pos, block);
         if (pos > lpos) exponent_bands[k][j++] = uint16_t(pos - lpos);
         if (pos >= block) break;
         lpos = pos;
       }
+      // The last critical band is 24.5 kHz: above 49047 Hz the row ends short
+      // of the block and decode_exp_vlc would read on into the next one.
+      if (pos < block) return false;
       exponent_sizes[k] = j;
     }
     coefs_end[k] = (frame_len - ((frame_len * 9) / 100)) >> k;

@@ -35,6 +35,10 @@ void chooseRemoveReturn() {
   FakeAudioDevices *devices = fake.get();
   devices->devices = {{QStringLiteral("A"), QStringLiteral("Speakers")}, {QStringLiteral("B"), QStringLiteral("Headphones")}};
   AudioOutputModel model(std::move(fake), {}, {});
+  EXPECT(model.devices().isEmpty()); // System Default has no reason to query the HAL yet.
+  devices->set(devices->devices);
+  EXPECT(model.devices().isEmpty()); // No hotplug listener before the menu opens.
+  model.startMonitoring();
   Probe probe;
   probe.watch(model);
   EXPECT(model.devices().size() == 2 && model.defaultName() == QStringLiteral("Speakers"));
@@ -75,6 +79,16 @@ void realDefaultBindsOnlyThroughTheResolver() {
                    {QStringLiteral("X"), QStringLiteral("Other")}};
   fake->resolveRealDefault = [] { return 42u; };
   AudioOutputModel model(std::move(fake), {}, {});
+  Probe probe;
+  probe.watch(model);
+  // Finding out which device the default is must not re-open what plays on it.
+  model.startMonitoring();
+  EXPECT(model.mpvDevice() == QStringLiteral("auto") && model.nativeDevice() == 42 && probe.outputs == 0);
+  auto *devices = static_cast<FakeAudioDevices *>(model.system());
+  devices->set({{QStringLiteral("X"), QStringLiteral("Other")}});
+  EXPECT(probe.outputs == 1 && model.nativeDevice() == 0);
+  devices->set({{QString::fromLatin1(FakeAudioDevices::kRealDefaultUid), QStringLiteral("Default")},
+                {QStringLiteral("X"), QStringLiteral("Other")}});
   model.select(QStringLiteral("X"));
   EXPECT(model.nativeDevice() == 0); // a fake device is never a real id
   model.select(QString::fromLatin1(FakeAudioDevices::kRealDefaultUid));
@@ -87,6 +101,7 @@ void hostileList() {
     fake->devices.push_back({QStringLiteral("u%1").arg(i % 80), QStringLiteral("dev\n\t%1").arg(i)});
   fake->devices.push_back({QString(), QStringLiteral("no uid")});
   AudioOutputModel model(std::move(fake), {}, {});
+  model.startMonitoring();
   const QVariantList list = model.devices();
   EXPECT(list.size() == int(wam::qt::kMaximumAudioOutputDevices));
   QStringList uids;

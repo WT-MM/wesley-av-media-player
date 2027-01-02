@@ -212,6 +212,160 @@ Item {
                          "the handle follows the new media at once");
         }
 
+        function test_hoverNamesTheTimeAndItsChapter() {
+            const label = findChild(scrubber, "chapterHoverLabel");
+            const text = label.children[0];
+            scrubber.hoverTimeText = Qt.binding(() => scrubber.hoverSeconds.toFixed(0) + " s");
+            verify(!label.visible, "nothing to say until the pointer is on the timeline");
+            mouseMove(scrubber, pointerAt(0.25), scrubber.height / 2);
+            verify(label.visible, "a file without chapters still names the time");
+            compare(text.text, "25 s");
+            compare(previews.length + commits.length, 0, "hovering seeks nothing");
+
+            scrubber.chapters = [{ start: 0, title: "Opening" }, { start: 50, title: "Finale" }];
+            mouseMove(scrubber, pointerAt(0.75), scrubber.height / 2);
+            compare(text.text, "75 s · Finale");
+
+            scrubber.hoverTimeText = "";
+            verify(!label.visible, "no time (nothing to seek in), no label");
+        }
+
+        property var loops: []
+        property var points: []
+
+        function withLoop(start, end) {
+            loops = [];
+            points = [];
+            scrubber.loopStart = start;
+            scrubber.loopEnd = end;
+            scrubber.hoverTimeText = "0:00";
+            scrubber.loopRequested.connect((a, b) => {
+                testCase.loops.push([a, b]);
+                scrubber.loopStart = a;
+                scrubber.loopEnd = b;
+            });
+            scrubber.loopPointRequested.connect((end, seconds) => testCase.points.push([end, seconds]));
+        }
+
+        // Drags from one time on the track to another, in track pixels.
+        function dragOn(from, fromOffset, to) {
+            const y = scrubber.height / 2;
+            mousePress(scrubber, pointerAt(from / 100) + fromOffset, y);
+            mouseMove(scrubber, pointerAt(to / 100) + fromOffset, y);
+            return () => mouseRelease(scrubber, pointerAt(to / 100) + fromOffset, y);
+        }
+
+        function test_dragsALoopEnd() {
+            withLoop(20, 60);
+            const label = findChild(scrubber, "chapterHoverLabel");
+            let release = dragOn(60, 4, 80);
+            compare(loops.length, 0, "the owner hears about it when the drag ends");
+            verify(label.visible);
+            const end = findChild(scrubber, "loopEndHandle");
+            fuzzyCompare(end.value, 80, 0.4);
+            compare(label.children[0].text, "Loop end " + scrubber.formatLoopTime(end.value), "the time shows while dragging");
+            verify(scrubber.loopBusy, "a drag holds the transport up");
+            release();
+            compare(loops.length, 1);
+            fuzzyCompare(loops[0][0], 20, 1e-9);
+            fuzzyCompare(loops[0][1], 80, 0.4, "the end lands where it was dropped, not under the pointer's offset");
+            dragOn(20, -4, 10)();
+            fuzzyCompare(loops[1][0], 10, 0.4);
+            compare(loops[1][1], loops[0][1]);
+            compare(previews.length + commits.length, 0, "dragging an end seeks nothing");
+        }
+
+        function test_aLoopEndStopsAtTheOther() {
+            withLoop(20, 60);
+            dragOn(60, 4, 5)();
+            fuzzyCompare(loops[0][0], 20, 1e-9);
+            fuzzyCompare(loops[0][1], 20.1, 1e-6, "an end dragged past the start stops a minimum loop after it");
+            // Both grips stay apart and usable on a loop of no width.
+            dragOn(20, -6, 90)();
+            fuzzyCompare(loops.length, 1, 0, "the start has nowhere to go");
+            dragOn(20.1, 6, 50)();
+            fuzzyCompare(loops[1][1], 50, 0.2);
+            dragOn(20, -4, -30)();
+            fuzzyCompare(loops[2][0], 0, 1e-9, "a start stops at the start of the file");
+            dragOn(50, 4, 130)();
+            fuzzyCompare(loops[3][1], 100, 1e-9, "an end stops at the end of the file");
+        }
+
+        function test_elsewhereStillScrubs() {
+            withLoop(20, 60);
+            for (const [at, offset] of [[20, 3], [60, -3], [40, 0], [20, -14], [60, 14], [5, 0], [95, 0]])
+                dragOn(at, offset, at)();
+            compare(loops.length, 0);
+            compare(commits.length, 7, "inside the band, and past the grips, a press scrubs");
+            // Without a loop the grips take nothing.
+            scrubber.loopEnd = -1;
+            dragOn(60, 4, 70)();
+            compare(commits.length, 8);
+        }
+
+        // On a long film one grip covers minutes, so a click there still means
+        // the time under the pointer. The end is moved only by a drag.
+        function test_aClickOnALoopEndSeeks_data() {
+            return [{ tag: "end", at: 60, offset: 5, jitter: 0 }, { tag: "start", at: 20, offset: -5, jitter: 0 },
+                    { tag: "unsteady hand", at: 60, offset: 5, jitter: 2 }];
+        }
+        function test_aClickOnALoopEndSeeks(data) {
+            withLoop(20, 60);
+            const x = pointerAt(data.at / 100) + data.offset, y = scrubber.height / 2;
+            mousePress(scrubber, x, y);
+            mouseMove(scrubber, x + data.jitter, y);
+            mouseRelease(scrubber, x + data.jitter, y);
+            compare(loops.length, 0, "a click moves no end");
+            compare(commits.length, 1);
+            fuzzyCompare(commits[0], scrubber.valueForPointer(x + data.jitter), 0.4, "and seeks to the pointer");
+            verify(!scrubber.loopBusy);
+        }
+
+        function test_loopTimesAreWrittenToTheTenth() {
+            compare(scrubber.formatLoopTime(2.9), "0:02.9");
+            compare(scrubber.formatLoopTime(59.96), "1:00.0");
+            compare(scrubber.formatLoopTime(3723.5), "1:02:03.5");
+        }
+
+        function test_keysAndAssistiveClientsMoveALoopEnd() {
+            withLoop(20, 60);
+            const start = findChild(scrubber, "loopStartHandle");
+            const end = findChild(scrubber, "loopEndHandle");
+            end.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            fuzzyCompare(scrubber.loopEnd, 60.1, 1e-9);
+            keyClick(Qt.Key_Left, Qt.ShiftModifier);
+            fuzzyCompare(scrubber.loopEnd, 59.1, 1e-9);
+            compare(end.accessibleValueText, "0:59.1");
+            compare(start.Accessible.name, "Loop start");
+            start.Accessible.increaseAction();
+            fuzzyCompare(scrubber.loopStart, 20.1, 1e-9);
+            scrubber.loopStart = scrubber.loopEnd - 0.1;
+            start.Accessible.increaseAction();
+            fuzzyCompare(scrubber.loopStart, scrubber.loopEnd - 0.1, 1e-9, "a step stops at the other end too");
+            compare(commits.length, 0, "the timeline's own arrows stay out of it");
+        }
+
+        function test_rightClickLoopsFromTheTimeClicked() {
+            withLoop(-1, -1);
+            const menu = findChild(scrubber, "loopMenu");
+            mouseClick(scrubber, pointerAt(0.3), scrubber.height / 2, Qt.RightButton);
+            tryVerify(() => menu.opened);
+            verify(scrubber.loopBusy);
+            compare(commits.length + previews.length, 0, "a right click does not seek");
+            verify(!menu.itemAt(2).enabled, "no loop, nothing to clear");
+            mouseClick(menu.itemAt(0));
+            tryVerify(() => !menu.visible);
+            mouseClick(scrubber, pointerAt(0.7), scrubber.height / 2, Qt.RightButton);
+            tryVerify(() => menu.opened);
+            mouseClick(menu.itemAt(1));
+            compare(points.length, 2);
+            compare(points[0][0], false);
+            fuzzyCompare(points[0][1], 30, 0.4);
+            compare(points[1][0], true);
+            fuzzyCompare(points[1][1], 70, 0.4);
+        }
+
         function test_settlesWhenPlaybackReachesTheTarget() {
             scrubber.mediaPosition = 10;
             scrubber.adjustBy(30);

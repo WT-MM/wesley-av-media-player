@@ -11,8 +11,18 @@ Item {
 
     property string text: ""
     property bool shown: false
+    // One thing to do about it ("Start Over"); empty for a plain notice.
+    property string actionText: ""
+    property real availableWidth: Infinity
+    readonly property bool actionFocused: action.activeFocus
+    // The pointer or the keyboard is on the action: not the moment to fade.
+    readonly property bool held: action.hovered || action.activeFocus
 
     signal dismissed
+    signal actionTriggered
+
+    Accessible.role: Accessible.Grouping
+    Accessible.name: "Notice"
 
     width: card.width
     height: card.height
@@ -35,15 +45,19 @@ Item {
         // the toast reads as part of the same chrome rather than a foreign
         // alert.
         radius: 12
-        color: "#d51b1b1e"
-        width: label.width + 32
+        color: appHost.reduceTransparency ? "#1b1b1e" : "#d51b1b1e"
+        border.width: appHost.increaseContrast ? 1 : 0
+        border.color: "#a0ffffff"
+        // The text as wrapped, not the width it was given to wrap in.
+        readonly property real extraWidth: 32 + (action.visible ? action.width : 0)
+        width: Math.ceil(label.contentWidth) + extraWidth
         height: label.height + 20
 
         Text {
             id: label
-            x: 16
+            x: 16 - (width - Math.ceil(contentWidth)) / 2
             y: 10
-            width: Math.min(360, implicitWidth)
+            width: Math.min(360, implicitWidth, root.availableWidth - card.extraWidth)
             text: root.text
             color: "#ffffff"
             font.pixelSize: 12
@@ -60,6 +74,22 @@ Item {
             // of waiting out the hold. It never captures focus and never
             // blocks anything -- it is only reachable while already visible.
             onClicked: root.dismissed()
+        }
+
+        QuietButton {
+            id: action
+            anchors.right: parent.right
+            anchors.rightMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.actionText.length > 0
+            compact: true
+            implicitHeight: 28
+            fontSize: 12
+            // The quiet pill at rest, so it reads as a button beside the text.
+            selected: true
+            text: root.actionText
+            onClicked: root.actionTriggered()
+            Keys.onEscapePressed: root.dismissed()
         }
     }
 }

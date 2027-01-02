@@ -10,6 +10,7 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <string>
@@ -254,12 +255,14 @@ int main() {
   first.state().volume = 73;
   first.state().performance_profile = 0;
   first.state().appearance_theme = wam::AppearanceTheme::Dark;
+  first.state().caption_translation = "zh-TW";
   first.state().seek_step_seconds = 15;
   first.state().window_hugs_video = false;
   first.state().preserve_pitch = false;
   first.state().scroll_gestures = false;
+  first.state().speak_subtitles = false;
   first.state().maximum_volume = 400;
-  first.state().auto_advance = false;
+  first.state().at_end = wam::AtEnd::Loop;
   first.remember("/tmp/a file.mp4", 42.5);
   first.remember("https://example.com/live", 30.0);
   expect(first.dirty(), "state mutation becomes dirty");
@@ -271,6 +274,8 @@ int main() {
   expect(!second.dirty(), "successful load establishes clean state");
   expect(second.state().volume == 73, "volume round trips");
   expect(second.state().performance_profile == 0, "profile round trips");
+  expect(second.state().caption_translation == "zh-TW",
+         "the language captions are translated into survives");
   expect(second.state().appearance_theme == wam::AppearanceTheme::Dark,
          "theme round trips");
   expect(second.state().seek_step_seconds == 15, "seek step round trips");
@@ -280,9 +285,11 @@ int main() {
          "preserve pitch round trips");
   expect(second.state().scroll_gestures == false,
          "scroll gestures round trips");
+  expect(second.state().speak_subtitles == false,
+         "speak subtitles round trips");
   expect(second.state().maximum_volume == 400,
          "maximum volume round trips");
-  expect(second.state().auto_advance == false, "auto advance round trips");
+  expect(second.state().at_end == wam::AtEnd::Loop, "what the end of a video does round trips");
   expect(second.positionFor("/tmp/a file.mp4") == 42.5, "position round trips");
   expect(second.positionFor("https://example.com/live") == 0.0,
          "network positions are not persisted");
@@ -303,10 +310,25 @@ int main() {
          "legacy state without preserve_pitch defaults on");
   expect(legacy.state().scroll_gestures == true,
          "legacy state without scroll_gestures defaults on");
+  expect(legacy.state().speak_subtitles == true,
+         "legacy state without speak_subtitles defaults on");
   expect(legacy.state().maximum_volume == 200,
          "legacy state without max_volume defaults to 200 percent");
-  expect(legacy.state().auto_advance == true,
-         "legacy state without auto_advance defaults on");
+  expect(legacy.state().at_end == wam::AtEnd::Stop,
+         "legacy state without at_end stops at the end of a file");
+  {
+    std::ofstream old_default(path, std::ios::trunc);
+    old_default << "volume 80\nauto_advance 1\nposition \"/m/a.mp4\" 12\n";
+  }
+  wam::StateStore upgraded(path);
+  expect(upgraded.load() && upgraded.state().at_end == wam::AtEnd::Stop && upgraded.state().positions.size() == 1,
+         "the old default that every file carries is not taken for a choice");
+  for (const int stored : {-1, 0, 1, 2, 3}) {
+    { std::ofstream file(path, std::ios::trunc); file << "volume 80\nat_end " << stored << '\n'; }
+    wam::StateStore ends(path);
+    const auto meant = stored == 1 ? wam::AtEnd::Next : stored == 2 ? wam::AtEnd::Loop : wam::AtEnd::Stop;
+    expect(ends.load() && ends.state().at_end == meant, "at_end " + std::to_string(stored));
+  }
 
   {
     std::ofstream out_of_range(path, std::ios::trunc);
@@ -669,6 +691,8 @@ int main() {
     memory.subtitle_delay = -1.5;
     memory.volume = 70;
     memory.speed = 1.25;
+    memory.loop_start = 3.25;
+    memory.loop_end = 9.5;
     store.state().remember_volume = true;
     store.rememberFile("/m/movie.mkv", memory);
     wam::FileMemory off;
@@ -683,16 +707,38 @@ int main() {
     expect(back && back->audio_track == 1 && back->audio_native_id == 0x101 &&
                back->subtitle == wam::FileMemory::Subtitle::File &&
                back->subtitle_file == "movie \"fr\".srt" && back->subtitle_delay == -1.5 &&
-               back->volume == 70 && back->speed == 1.25,
+               back->volume == 70 && back->speed == 1.25 && back->loop_start == 3.25 &&
+               back->loop_end == 9.5,
            "a memory round-trips every field");
     expect(loaded.memoryFor("/m/other.mp4") &&
                loaded.memoryFor("/m/other.mp4")->subtitle == wam::FileMemory::Subtitle::Off,
            "an Off subtitle choice round-trips");
+    expect(loaded.memoryFor("/m/other.mp4") && loaded.memoryFor("/m/other.mp4")->loop_end == -1.0,
+           "a file without a loop has none after a reload");
+    {
+      // An older WAM refuses a memory record with a field it does not know,
+      // and every resume position with it. It skips a whole unknown record.
+      std::ifstream saved(path);
+      const std::string text{std::istreambuf_iterator<char>(saved), {}};
+      expect(text.find("1.25 \"movie \\\"fr\\\".srt\"\nloop \"/m/movie.mkv\" 3.25 9.5\n") != std::string::npos,
+             "the loop is a record of its own after the memory's: " + text);
+    }
     expect(loaded.state().remember_volume && !loaded.state().remember_speed,
            "the remember preferences round-trip");
     expect(!loaded.dirty(), "a loaded memory store is clean");
     loaded.rememberFile("/m/other.mp4", *loaded.memoryFor("/m/other.mp4"));
     expect(!loaded.dirty(), "re-remembering the newest memory unchanged keeps the store clean");
+
+    memory.subtitle_file = "line\nbreak.srt";
+    loaded.rememberFile("/m/movie.mkv", memory);
+    loaded.state().remember_speed = true;
+    expect(loaded.save(), "a subtitle basename cannot block the settings checkpoint");
+    wam::StateStore reopened(path);
+    expect(reopened.load() && reopened.state().remember_speed, "unrelated preference survives");
+    const auto* sanitized = reopened.memoryFor("/m/movie.mkv");
+    expect(sanitized && sanitized->audio_track == 1 && sanitized->subtitle_file.empty() &&
+               sanitized->subtitle == wam::FileMemory::Subtitle::Unset,
+           "only the unrepresentable subtitle choice is discarded");
 
     // The output device choice round-trips; an unterminated one is corrupt.
     loaded.state().output_device_uid = "AppleUSBAudioEngine:Vendor:Thing:1234:1,2";
@@ -746,7 +792,8 @@ int main() {
     {
       std::ofstream clamp(path, std::ios::trunc);
       clamp << "memory \"/m/c.mkv\" 9223372036854775807 7 2 2147483647 -99 9000 99 \"\"\n"
-            << "memory \"/m/d.mkv\" -5 3 3 0 0 -7 0 \"../escape.srt\"\n";
+            << "memory \"/m/d.mkv\" -5 3 3 0 0 -7 0 \"../escape.srt\"\n"
+            << "loop \"/m/c.mkv\" 9 3\nloop \"/m/d.mkv\" -1 3\nloop \"/m/unknown.mkv\" 1 3\n";
     }
     wam::StateStore clamps(path);
     expect(clamps.load(), "clamped memories still load");
@@ -754,12 +801,12 @@ int main() {
     expect(c && c->audio_track == wam::kMaximumRememberedTrack &&
                c->subtitle == wam::FileMemory::Subtitle::Embedded &&
                c->subtitle_index == wam::kMaximumRememberedTrack && c->subtitle_delay == -60.0 &&
-               c->volume == wam::kMaximumVolumePercent && c->speed == 4.0,
+               c->volume == wam::kMaximumVolumePercent && c->speed == 4.0 && c->loop_end == -1.0,
            "memory fields are clamped on load");
     const wam::FileMemory* d = clamps.memoryFor("/m/d.mkv");
     expect(d && d->audio_track == -1 && d->audio_native_id == 0 &&
                d->subtitle == wam::FileMemory::Subtitle::Unset && d->subtitle_file.empty() &&
-               d->volume == -1 && d->speed == 0.0,
+               d->volume == -1 && d->speed == 0.0 && d->loop_start == -1.0 && d->loop_end == -1.0,
            "a subtitle path that leaves the folder is dropped, unset stays unset");
 
     // Corrupt records: the cache data goes, preferences stay.
@@ -770,6 +817,7 @@ int main() {
         "volume 61\nmemory \"/m/a.mkv\" 1 2 0 0 0 1 1 \"\" extra\n",
         "volume 61\nmemory \"/m/a.mkv\" 1 2 0 0 0 1 1 \"unterminated\n",
         "volume 61\nmemory \"\" 1 2 0 0 0 1 1 \"\"\n",
+        "volume 61\nmemory \"/m/a.mkv\" 1 2 0 0 0 1 1 \"\"\nloop \"/m/a.mkv\" 1\n",
     };
     for (const std::string& text : corrupt_cases) {
       { std::ofstream corrupt(path, std::ios::trunc | std::ios::binary); corrupt << text; }
