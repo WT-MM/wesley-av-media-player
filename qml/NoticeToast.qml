@@ -53,7 +53,7 @@ Item {
         width: Math.ceil(label.contentWidth) + extraWidth
         height: label.height + 20
 
-        Text {
+        AppText {
             id: label
             x: 16 - (width - Math.ceil(contentWidth)) / 2
             y: 10

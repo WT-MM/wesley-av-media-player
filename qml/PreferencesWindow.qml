@@ -109,7 +109,7 @@ Window {
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Appearance"
 
-                Text {
+                AppText {
                     text: "APPEARANCE"
                     color: prefs.secondary
                     Accessible.role: Accessible.Heading
@@ -152,7 +152,7 @@ Window {
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "When a video ends"
 
-                Text {
+                AppText {
                     text: "WHEN A VIDEO ENDS"
                     color: prefs.secondary
                     Accessible.role: Accessible.Heading
@@ -191,7 +191,7 @@ Window {
                     }
                 }
 
-                Text {
+                AppText {
                     width: parent.width
                     text: "Stop leaves the last frame on screen. Play next follows the folder in name order. A queue you build yourself always plays through. Loop This Video and Repeat All in the Playback menu change one window only."
                     color: prefs.secondary
@@ -206,7 +206,7 @@ Window {
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Seek step"
 
-                Text {
+                AppText {
                     text: "SEEK STEP"
                     color: prefs.secondary
                     Accessible.role: Accessible.Heading
@@ -244,7 +244,7 @@ Window {
                     width: parent.width
                     spacing: 10
 
-                    Text {
+                    AppText {
                         text: "Custom"
                         color: prefs.foreground
                         font.pixelSize: 13
@@ -286,7 +286,7 @@ Window {
                     }
                 }
 
-                Text {
+                AppText {
                     width: parent.width
                     text: "How far the Left/Right arrow keys and the transport's skip buttons move."
                     color: prefs.secondary
@@ -301,7 +301,7 @@ Window {
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Window"
 
-                Text {
+                AppText {
                     text: "WINDOW"
                     color: prefs.secondary
                     Accessible.role: Accessible.Heading
@@ -347,7 +347,7 @@ Window {
                     }
                 }
 
-                Text {
+                AppText {
                     width: parent.width
                     text: "Keep the window hugging the video with no letterbox bars, the way QuickTime Player does. Off allows free-form resizing that can show bars."
                     color: prefs.secondary
@@ -362,7 +362,7 @@ Window {
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Playback speed"
 
-                Text {
+                AppText {
                     text: "PLAYBACK SPEED"
                     color: prefs.secondary
                     Accessible.role: Accessible.Heading
@@ -400,7 +400,7 @@ Window {
                     }
                 }
 
-                Text {
+                AppText {
                     width: parent.width
                     text: "Keep voices and music at their natural pitch when you play faster or slower. Off sounds like classic varispeed, where the pitch rises and falls with the speed. Applies while you watch; exporting has its own setting."
                     color: prefs.secondary
@@ -415,7 +415,7 @@ Window {
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Maximum volume"
 
-                Text {
+                AppText {
                     text: "MAXIMUM VOLUME"
                     color: prefs.secondary
                     Accessible.role: Accessible.Heading
@@ -458,7 +458,7 @@ Window {
                     }
                 }
 
-                Text {
+                AppText {
                     width: parent.width
                     text: "How far above 100% any window's volume can be pushed. Above 100% this is amplification and loud material can distort. The volume sliders re-scale to match, so the track always spans the whole range with 100% marked on it."
                     color: prefs.secondary
@@ -473,7 +473,7 @@ Window {
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Scrolling"
 
-                Text {
+                AppText {
                     text: "SCROLLING"
                     color: prefs.secondary
                     Accessible.role: Accessible.Heading
@@ -508,7 +508,7 @@ Window {
                     }
                 }
 
-                Text {
+                AppText {
                     width: parent.width
                     text: "Over the picture:\nScroll up or down: volume\nScroll sideways: move through the timeline\nPinch out: full screen\nPinch in: leave full screen, or actual size\nOff turns the pinches off too."
                     color: prefs.secondary
@@ -523,7 +523,7 @@ Window {
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Accessibility"
 
-                Text {
+                AppText {
                     text: "ACCESSIBILITY"
                     color: prefs.secondary
                     Accessible.role: Accessible.Heading
@@ -557,7 +557,7 @@ Window {
                     }
                 }
 
-                Text {
+                AppText {
                     width: parent.width
                     text: "While VoiceOver or another assistive app is running, speak each new subtitle line as it appears. Lines skipped by a seek are not read out."
                     color: prefs.secondary
@@ -572,7 +572,7 @@ Window {
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Queue"
 
-                Text {
+                AppText {
                     text: "QUEUE"
                     Accessible.role: Accessible.Heading
                     Accessible.name: text
@@ -610,7 +610,7 @@ Window {
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Subtitles"
 
-                Text {
+                AppText {
                     text: "SUBTITLES"
                     Accessible.role: Accessible.Heading
                     Accessible.name: text
@@ -632,7 +632,7 @@ Window {
                 RowLayout {
                     width: parent.width
                     spacing: 10
-                    Text {
+                    AppText {
                         text: "Size"
                         color: prefs.foreground
                         font.pixelSize: 13
@@ -653,7 +653,7 @@ Window {
                 RowLayout {
                     width: parent.width
                     spacing: 10
-                    Text {
+                    AppText {
                         text: "Raise above the bottom"
                         color: prefs.foreground
                         font.pixelSize: 13
@@ -680,7 +680,7 @@ Window {
                     }
                 }
 
-                Text {
+                AppText {
                     width: parent.width
                     text: "Size and height of text subtitles, on top of the system caption style. Picture subtitles (PGS, VobSub) keep the size and place the file gives them."
                     color: prefs.secondary
@@ -695,7 +695,7 @@ Window {
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Captions"
 
-                Text {
+                AppText {
                     text: "CAPTIONS"
                     Accessible.role: Accessible.Heading
                     Accessible.name: text
@@ -721,7 +721,7 @@ Window {
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Per-file memory"
 
-                Text {
+                AppText {
                     text: "PER-FILE MEMORY"
                     Accessible.role: Accessible.Heading
                     Accessible.name: text
@@ -795,7 +795,7 @@ Window {
                     }
                 }
 
-                Text {
+                AppText {
                     width: parent.width
                     text: "Each file remembers its audio track, its subtitle choice, its subtitle delay and its loop, and gets them back when you open it again. It can remember its volume, its speed and how you rotated or flipped it too."
                     color: prefs.secondary

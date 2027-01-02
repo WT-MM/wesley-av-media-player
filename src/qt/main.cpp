@@ -21,6 +21,7 @@
 #include "macos_window_chrome.hpp"
 #include "termination_signal.hpp"
 #include "macos_video_service_cleanup.hpp"
+#include "macos/frame_pacer.hpp"
 #endif
 #include "playback/mpv/mpv_runtime.hpp"
 #include "play_queue_controller.hpp"
@@ -249,6 +250,18 @@ static int runApplication(int argc, char *argv[]) {
   (void)wam::qt::NativeBenchmarkTelemetry::instance();
 #endif
   WAM_STARTUP_STAMP(MainEntered);
+
+  QSurfaceFormat format;
+#if defined(Q_OS_MACOS)
+  // The controls are small and mostly still, so the CPU draws them: one GPU pass
+  // of any kind makes the driver hold 170 to 400 MB for this process until about
+  // a second after the last one (docs/NATIVE_MACOS_VIDEO.md).
+  QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+  // Large glyphs too come from the glyph cache. Filled as outlines, a two-line
+  // subtitle on a 4K window took 80 ms to draw instead of 3.
+  qputenv("QT_MAX_CACHED_GLYPH_SIZE", "1000");
+  wam::macos::FramePacer::adopt(format);
+#else
   // libmpv's public high-performance render API is OpenGL. Keep Qt Quick on
   // the same device so video can render directly into the scene graph target,
   // without a full-frame intermediate texture or CPU readback.
@@ -283,15 +296,15 @@ static int runApplication(int argc, char *argv[]) {
   // were painted under their own buttons.
   qputenv("QSG_NO_DEPTH_BUFFER", "1");
 
-  QSurfaceFormat format;
   format.setRenderableType(QSurfaceFormat::OpenGL);
   format.setProfile(QSurfaceFormat::CoreProfile);
   format.setVersion(3, 2);
   format.setDepthBufferSize(0);
   format.setStencilBufferSize(0);
-  format.setAlphaBufferSize(8);
   format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
   format.setSwapInterval(1);
+#endif
+  format.setAlphaBufferSize(8);
   QSurfaceFormat::setDefaultFormat(format);
 
   if (!wam::qt::loadTestSeams())
@@ -302,6 +315,8 @@ static int runApplication(int argc, char *argv[]) {
   WAM_STARTUP_STAMP(GuiApplicationConstructed);
 #if defined(Q_OS_MACOS)
   wam::qt::TerminationSignal terminationSignal;
+  wam::macos::FramePacer framePacer;
+  app.installEventFilter(&framePacer);
 #endif
 
   wam::qt::armTestSeamsAfterApplication();

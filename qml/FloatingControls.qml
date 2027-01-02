@@ -361,7 +361,7 @@ FocusScope {
         }
     }
 
-    Text {
+    AppText {
         objectName: "elapsedLabel"
         anchors.left: timeline.left
         anchors.top: timeline.bottom
@@ -373,7 +373,7 @@ FocusScope {
         Accessible.ignored: true
     }
 
-    Text {
+    AppText {
         objectName: "durationLabel"
         anchors.right: timeline.right
         anchors.top: timeline.bottom
@@ -513,7 +513,7 @@ FocusScope {
         // simply appears off the end of the slider the way the elapsed and
         // duration labels sit off the timeline. (Do NOT bind its width to
         // implicitWidth to reserve space -- that is a binding loop.)
-        Text {
+        AppText {
             anchors.verticalCenter: parent.verticalCenter
             visible: !root.compact && root.volumeReadoutVisible
             leftPadding: 6
@@ -573,7 +573,7 @@ FocusScope {
         // user is on the volume control or a scroll gesture is live -- so the
         // number is always shown here rather than gated the way the wide
         // bar's readout is.
-        Text {
+        AppText {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top
             anchors.topMargin: 7
@@ -846,7 +846,7 @@ FocusScope {
                         width: parent.width
                         height: 14
 
-                        Text {
+                        AppText {
                             anchors.left: parent.left
                             anchors.verticalCenter: parent.verticalCenter
                             text: "Speed"
@@ -856,7 +856,7 @@ FocusScope {
                             Accessible.ignored: true
                         }
 
-                        Text {
+                        AppText {
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             text: root.formatRate(root.player.rate)
