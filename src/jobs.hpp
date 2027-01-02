@@ -63,6 +63,17 @@ struct EditOptions {
   bool prefer_hardware_encoder = true;
   ExportFormat format = ExportFormat::Mp4H264;
   CropRect crop{};
+  // Which of the source's audio tracks a re-encode uses, counted from 0. A
+  // stream copy keeps them all.
+  int audio_track = 0;
+  // How the picture is turned on screen: clockwise by a multiple of 90, then
+  // mirrored. The crop rectangle is a part of the picture after both.
+  int rotation = 0;
+  bool flip_horizontal = false;
+  bool flip_vertical = false;
+  // An encoder that produces nothing for this long is taken to be stuck. Slow
+  // software encoders need minutes for a first 8K picture on a busy Mac.
+  std::chrono::seconds stall_limit{600};
 };
 
 // The filename extension the muxer for `format` is selected by. FFmpeg picks
@@ -71,13 +82,20 @@ struct EditOptions {
 [[nodiscard]] const char* exportFormatExtension(ExportFormat format);
 
 // True when the request can be satisfied without re-encoding a single frame.
-// Stream copy cannot retime and cannot crop, because it never decodes; those
-// two conditions are the whole rule.
+// Stream copy cannot retime, crop, turn or mirror, because it never decodes;
+// those conditions are the whole rule.
 //
 // CAVEAT that must reach the user, not just this header: a copied trim starts
 // at the nearest keyframe at or before the in point, because the first packet
 // of a copied stream has to be a keyframe. The out point is exact.
 [[nodiscard]] bool exportUsesStreamCopy(const EditOptions& options);
+
+// The largest side, in pixels, the encoder for this request takes, or 0 for
+// no limit worth stating. VideoToolbox's hardware H.264 encoder refuses either
+// side over 4096 (measured on an M3 Max), and its software one, which would
+// take the picture, refuses the constant quality (-q:v) these presets ask for.
+// Its HEVC encoder takes 8K.
+[[nodiscard]] int exportMaximumSide(const EditOptions& options);
 
 // The `crop` filter expression for a normalized rectangle, or an empty string
 // when the rectangle selects everything.
@@ -172,14 +190,54 @@ ChildOutcome superviseChildGroup(pid_t child,
                                  const CancellationFlag& cancellation,
                                  std::chrono::milliseconds grace,
                                  const std::function<bool()>& stopRequested);
+
+// What a list of a source's packets, made without decoding any, says about it
+// from `from` to `seconds`.
+struct SourceLook {
+  bool unreadable = false;  // it cannot be opened, or read, any more
+  // Some track goes on to `seconds`. The length a file states is that of its
+  // longest track, or of a jump in its clock, so picture and sound can end
+  // well before it in a file that has nothing missing.
+  bool reaches = false;
+  bool empty = false;  // there is sound or picture that is only zeros
+  bool gap = false;    // for half a second or more there is neither
+};
+// `keyframes` lists only the picture's, which in an MP4 skips all the rest.
+SourceLook lookAtSource(const CancellationFlag& cancellation,
+                        const std::filesystem::path& ffmpeg,
+                        const std::filesystem::path& source, double from,
+                        double seconds, bool keyframes = false);
 #endif
 
 }  // namespace detail
 
 std::string atempoFilter(double speed);
 std::string varispeedFilter(double speed);
+
+// What an export has to know about its source before the command is built.
+struct ExportSource {
+  // How long before In the picture showing at In first appeared, in source
+  // seconds. A still screen recording has no new frame at In.
+  double picture_lead = 0.0;
+  // How long before In a copy starts: at the keyframe it needs.
+  double copy_lead = 0.0;
+  // An MP4 or MOV, whose index is trusted for where every packet lies.
+  bool indexed = false;
+  struct Track {
+    int index = 0;  // FFmpeg's stream index
+    std::string codec;
+  };
+  std::vector<Track> audio;
+  std::vector<Track> subtitles;
+};
+// Reads the text of the command inspectExportProcess builds.
+ExportSource parseExportSource(const std::string& printed);
+ProcessCommand inspectExportProcess(const std::filesystem::path& ffmpeg,
+                                    const EditOptions& options);
+
 ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
-                                  const EditOptions& options);
+                                  const EditOptions& options,
+                                  const ExportSource& source = {});
 
 // Export transactions encode into a reserved same-directory file, then use a
 // single filesystem replacement only after a non-empty result is verified.
@@ -191,6 +249,19 @@ bool commitExportStagingFile(const std::filesystem::path& staging,
 void removeExportStagingFile(
     const std::filesystem::path& staging) noexcept;
 
+// When `path` was last written; empty when there is no such file.
+std::optional<std::filesystem::file_time_type> lastWritten(
+    const std::filesystem::path& path);
+// commitExportStagingFile for a destination a person chose before a long job.
+// `replaces` is lastWritten(destination) from then: the only file they agreed
+// to replace. Anything else there by now is kept and a numbered name is used.
+// Returns the path saved to, empty on failure.
+std::filesystem::path saveStagedFile(
+    const std::filesystem::path& staging,
+    const std::filesystem::path& destination,
+    std::optional<std::filesystem::file_time_type> replaces,
+    std::string* error = nullptr);
+
 class BackgroundJob {
  public:
   BackgroundJob() = default;
@@ -199,12 +270,27 @@ class BackgroundJob {
   BackgroundJob& operator=(const BackgroundJob&) = delete;
 
   bool start(std::string label, ProcessCommand command);
+  // Runs buildExportProcess(ffmpeg, options) and succeeds only when
+  // options.output is complete: it opens again and is as long as the
+  // selection, or the source is known to have no more (incomplete). A source
+  // that cannot be read to Out fails here.
+  bool startExport(std::string label, std::filesystem::path ffmpeg,
+                   EditOptions options);
   bool running() const { return state_.load() == State::Running; }
   bool succeeded() const { return finished() && exit_code_.load() == 0; }
   bool finished() const { return state_.load() == State::Finished; }
   // -1 until finished, and when the worker could not be started.
   int exitCode() const { return exit_code_.load(); }
   std::string label() const;
+  // Why the last startExport failed, or what to know about what it saved, in
+  // words for the user. Empty when there is nothing more to say.
+  std::string message() const;
+  // Whether that export stops before Out or has gaps because the source does.
+  // It must not replace an earlier one, which may be whole.
+  bool incomplete() const { return incomplete_.load(); }
+  // How much of its output a running startExport has written, from 0 to 1.
+  // Negative while that, or the length to come, is unknown.
+  double progress() const { return progress_.load(); }
   void cancel() noexcept;
   void wait();
   void reset();
@@ -223,8 +309,11 @@ class BackgroundJob {
   enum class State : std::uint8_t { Idle, Running, Finished };
   std::atomic<State> state_{State::Idle};
   std::atomic<int> exit_code_{-1};
+  std::atomic<bool> incomplete_{false};
+  std::atomic<double> progress_{-1.0};
   mutable std::mutex label_mutex_;
   std::string label_;
+  std::string message_;
 };
 
 // Every external file WAM launches or loads is located through one ordered

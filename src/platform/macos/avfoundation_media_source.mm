@@ -19,6 +19,8 @@
 #include "media/matroska_apple_audio.hpp"
 #include "media/audio_codec_timing.hpp"
 #include "media/codec/aac.hpp"
+#include "media/byte_source.hpp"
+#include "media/fragmented_mp4.hpp"
 #include "media/codec/mpeg_audio.hpp"
 #include "media/media_codec_facts.hpp"
 #include "media/video_codec_configuration.hpp"
@@ -1324,6 +1326,17 @@ void incrementInventory(media::MediaTrackInventory* inventory,
          (hasVideoSelection || hasAudioSelection);
 }
 
+// AVFoundation leaves a sound track out of an asset's tracks when it does not
+// know the format, as with MP3 or DTS in an `mp4a` entry. The file is then not
+// a silent video, nor is a disabled track it does list the one to play.
+[[nodiscard]] bool hidesSound(const std::filesystem::path& path) {
+  const auto file = media::StableFileReader::open(path);
+  std::array<std::byte, 16384> memory;
+  if (!file) return true;
+  media::fmp4::Window window(*file, memory);
+  return media::fmp4::hasSound(window, file->size()).value_or(true);
+}
+
 [[nodiscard]] bool preservesLegacyNativeAdmission(
     const MediaSourceDescriptor& descriptor, std::string* error) {
   const auto& inventory = descriptor.inventory;
@@ -1807,6 +1820,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
         AVAssetTrack* firstAudioTrack = nil;
         AVAssetTrack* preferredVideoTrack = nil;
         AVAssetTrack* preferredAudioTrack = nil;
+        bool enabledAudio = false;
         for (AVAssetTrack* track in allTracks) {
           const MediaTrackKind kind = trackKind(track);
           incrementInventory(&inventory, kind);
@@ -1822,6 +1836,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
             if (firstAudioTrack == nil) {
               firstAudioTrack = track;
             }
+            enabledAudio = enabledAudio || track.enabled;
             if (request_.options.selection.preferredAudio == id) {
               preferredAudioTrack = track;
             }
@@ -1838,6 +1853,12 @@ class ProductionGeneration final : public AVFoundationGeneration {
           result.status = AVFoundationGenerationStatus::Unsupported;
           result.error =
               "asset track inventory is outside the native video v1 contract";
+          return result;
+        }
+        if (videoTrack != nil && !enabledAudio && preferredAudioTrack == nil &&
+            !request_.options.selection.ignoreAudio && hidesSound(request_.path)) {
+          result.status = AVFoundationGenerationStatus::Unsupported;
+          result.error = "AVFoundation does not offer the file's sound track";
           return result;
         }
 
@@ -1936,8 +1957,9 @@ class ProductionGeneration final : public AVFoundationGeneration {
                     audioId == *mutableDescriptor->selectedVideo) {
                   audioId = *mutableDescriptor->selectedVideo == 1 ? 2 : 1;
                 }
-                auto proposed = describeAudio(candidate, audioId, limits,
-                                               &result.error);
+                auto proposed = describeAudio(
+                    candidate, audioId, limits,
+                    mutableDescriptor->inventory.audio == 1, &result.error);
                 if (!proposed || !admitAudioTrack(*proposed)) {
                   return false;
                 }
@@ -2065,7 +2087,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
             const auto shiftFrame = media::exactAudioFrameIndex({shift->value,shift->timescale},aac_timeline_->rate());
             if (!shiftFrame) { result.error="AacSeekEditUnrepresentable"; return result; }
             const auto index = aac_timeline_->indexAtFrame(*targetFrame-*shiftFrame);
-            const auto& packet = aac_timeline_->packets()[index > media::kAacSeekBackoffPackets ? index-media::kAacSeekBackoffPackets : 0];
+            const auto packet = aac_timeline_->packet(index > media::kAacSeekBackoffPackets ? index-media::kAacSeekBackoffPackets : 0);
             const auto packetFloor = CMTimeMake(std::max<std::int64_t>(0,packet.start+*shiftFrame),aac_timeline_->rate());
             if (CMTimeCompare(packetFloor,searchStart)<0) searchStart=packetFloor;
           }
@@ -2322,10 +2344,10 @@ class ProductionGeneration final : public AVFoundationGeneration {
             CMTimeCompare(audio_movie_shift_, kCMTimeZero) < 0) {
           readerEnd = CMTimeSubtract(readerEnd, audio_movie_shift_);
         }
-        if (aac_timeline_ && !aac_timeline_->packets().empty()) {
-          const auto& last = aac_timeline_->packets().back();
+        if (aac_timeline_) {
+          const auto last = aac_timeline_->lastStamp();
           const CMTime mediaEnd = CMTimeAdd(
-              CMTimeMake(last.observed.value, last.observed.timescale),
+              CMTimeMake(last.value, last.timescale),
               CMTimeMake(media::codec::kAacLcSamplesPerAccessUnit, aac_timeline_->rate()));
           // Cover the full packet on both timelines: a leading empty edit
           // delays it in the movie, and a priming trim leaves its media end later.
@@ -2436,7 +2458,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
     const auto format = CMSampleBufferGetFormatDescription(copied.sample);
     const auto* asbd = format ? CMAudioFormatDescriptionGetStreamBasicDescription(format) : nullptr;
     if (asbd && asbd->mFormatID == kAudioFormatMPEG4AAC && !audio_first_unit_restated_ &&
-        (!request_.target || request_.target->value == 0) &&
+        startsAtOrigin() &&
         CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(copied.sample), audio_media_start_) > 0) {
       CFRelease(copied.sample);
       copied.sample = nullptr;
@@ -2470,6 +2492,9 @@ class ProductionGeneration final : public AVFoundationGeneration {
           }
         }
         [loadingAsset cancelLoading];
+        // This runs on the cancellation worker, so requestCancel stays prompt
+        // while an active copy finishes.
+        std::lock_guard copying(copy_mutex_);
         [reader cancelReading];
       }
     } catch (...) {
@@ -2542,8 +2567,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
       // mediaVideoDisplaySize() is the one place the quarter turn is applied
       // to the rectangle, and it transposes these itself; transposing them
       // here as well would turn the portrait window back into a landscape
-      // one, and would break mediaVideoHasSquarePixels/HasFullCodedAperture,
-      // which compare the display rectangle against the coded one.
+      // one, and would break mediaVideoHasFullCodedAperture, which compares the display rectangle against the coded one.
     }
     if (result && !copyBoundedString(language, limits.maximumTrackTextBytes,
                                      &result->language)) {
@@ -2553,9 +2577,13 @@ class ProductionGeneration final : public AVFoundationGeneration {
     return result;
   }
 
+  [[nodiscard]] bool startsAtOrigin() const noexcept {
+    return !request_.target || request_.target->value == 0;
+  }
+
   [[nodiscard]] std::optional<MediaTrackDescriptor> describeAudio(
       AVAssetTrack* track, MediaTrackId id, const MediaSourceLimits& limits,
-      std::string* error) {
+      bool onlyAudioTrack, std::string* error) {
     aac_timeline_.reset();
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -2611,7 +2639,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
         ++ordinal;
       } while ([cursor stepInDecodeOrderByCount:1] == 1);
       if (media::late_trace::enabled) std::fprintf(stderr,
-          "WAM: AAC packet table packets=%llu scan_ms=%.3f\n",ordinal,
+          "WAM: AAC packet table packets=%llu runs=%zu scan_ms=%.3f\n",ordinal,timeline->runCount(),
           std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-aacProofStart).count());
       if (!timeline->finish()) { assignError(error,"AacPacketTailTrimUnproven"); return std::nullopt; }
       aac_timeline_ = timeline;
@@ -2627,37 +2655,42 @@ class ProductionGeneration final : public AVFoundationGeneration {
         assignError(error, "AacPacketTailTrimUnproven");
         return std::nullopt;
       }
-      // Validate the reader's stream-origin witness even for an initial
-      // nonzero target. Some edits make AVAssetReader silently omit priming
-      // units; such an asset must choose the exact demux route at OPEN.
+      // Some edits make AVAssetReader silently omit priming units; such an
+      // asset must choose the exact demux route at OPEN. An open at the origin
+      // proves this on its own first sample (copyNextAudioSample). Another
+      // target needs a reader of its own for it, and so does a file with
+      // several audio tracks, where the next one is tried on a refusal.
+      if (!startsAtOrigin() || !onlyAudioTrack) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-      NSError* originError = nil;
-      AVAssetReader* originReader = [AVAssetReader assetReaderWithAsset:track.asset error:&originError];
+        NSError* originError = nil;
+        AVAssetReader* originReader = [AVAssetReader assetReaderWithAsset:track.asset error:&originError];
 #pragma clang diagnostic pop
-      AVAssetReaderTrackOutput* originOutput = [AVAssetReaderTrackOutput
-          assetReaderTrackOutputWithTrack:track outputSettings:nil];
-      if (!originReader || ![originReader canAddOutput:originOutput]) {
-        assignError(error, "AacEditedReaderOriginUnproven");
-        return std::nullopt;
-      }
-      [originReader addOutput:originOutput];
-      const bool reading = [originReader startReading];
-      CMSampleBufferRef first = reading ? [originOutput copyNextSampleBuffer] : nullptr;
-      const bool originProved = first &&
-          CMTimeCompare(CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(first),edits->shift),edits->mediaStart) <= 0;
-      if (first) CFRelease(first);
-      [originReader cancelReading];
-      if (!originProved) {
-        assignError(error, "AacEditedReaderOriginUnproven: reader omitted required priming packets");
-        return std::nullopt;
+        AVAssetReaderTrackOutput* originOutput = [AVAssetReaderTrackOutput
+            assetReaderTrackOutputWithTrack:track outputSettings:nil];
+        if (!originReader || ![originReader canAddOutput:originOutput]) {
+          assignError(error, "AacEditedReaderOriginUnproven");
+          return std::nullopt;
+        }
+        [originReader addOutput:originOutput];
+        const bool reading = [originReader startReading];
+        CMSampleBufferRef first = reading ? [originOutput copyNextSampleBuffer] : nullptr;
+        const bool originProved = first &&
+            CMTimeCompare(CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(first),edits->shift),edits->mediaStart) <= 0;
+        if (first) CFRelease(first);
+        [originReader cancelReading];
+        if (!originProved) {
+          assignError(error, "AacEditedReaderOriginUnproven: reader omitted required priming packets");
+          return std::nullopt;
+        }
       }
       const auto shift = audioFrameAlignedEditTime(edits->shift,rate);
       const auto shiftFrames = shift ? media::exactAudioFrameIndex({shift->value,shift->timescale},rate) : std::nullopt;
       const auto editEnd = media::audioFrameAtOrAfter(result->duration,rate);
       if (!shiftFrames || !editEnd) return std::nullopt;
-      const MediaTime packetEnd{timeline->packets().back().start +
-          timeline->packets().back().duration + *shiftFrames,static_cast<std::int32_t>(rate)};
+      const auto lastPacket = timeline->back();
+      const MediaTime packetEnd{lastPacket.start + lastPacket.duration + *shiftFrames,
+          static_cast<std::int32_t>(rate)};
       result->duration = media::compareMediaTime(packetEnd,*editEnd)==MediaTimeOrder::Less ? packetEnd : *editEnd;
       if (media::late_trace::enabled) std::fprintf(stderr,
           "WAM: AAC proof packets=%llu total_ms=%.3f shift=%lld packet_end=%lld edit_end=%lld\n",
@@ -2760,11 +2793,12 @@ class ProductionGeneration final : public AVFoundationGeneration {
       }
       for (CMItemCount i = 0; i < entries; ++i) {
         auto& timing = audio_timing_[i];
-        const auto* packet = aac_timeline_->find({timing.presentationTimeStamp.value,
-                                                timing.presentationTimeStamp.timescale});
-        if (!packet) return nullptr;
-        timing.presentationTimeStamp = CMTimeMake(packet->start,aac_timeline_->rate());
-        timing.duration = CMTimeMake(packet->duration,aac_timeline_->rate());
+        const auto index = aac_timeline_->find({timing.presentationTimeStamp.value,
+                                              timing.presentationTimeStamp.timescale});
+        if (!index) return nullptr;
+        const auto packet = aac_timeline_->packet(*index);
+        timing.presentationTimeStamp = CMTimeMake(packet.start,aac_timeline_->rate());
+        timing.duration = CMTimeMake(packet.duration,aac_timeline_->rate());
       }
     } else {
       static_cast<void>(restateCompressedAudioPacketDurations(
@@ -2897,6 +2931,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
   [[nodiscard]] AVFoundationCopiedSample copyNext(
       AVAssetReaderTrackOutput* output) {
     AVFoundationCopiedSample result;
+    std::lock_guard copying(copy_mutex_);
     if (cancelled_.load(std::memory_order_acquire)) {
       result.status = AVFoundationSampleReadStatus::Cancelled;
       return result;
@@ -2978,6 +3013,9 @@ class ProductionGeneration final : public AVFoundationGeneration {
   dispatch_semaphore_t cancellation_done_;
   bool reader_cancellation_issued_{false};
   std::mutex objects_mutex_;
+  // Serializes copyNextSampleBuffer with cancelReading. AVAssetReader forbids
+  // overlapping them: cancelReading frees the semaphore a copy waits on.
+  std::mutex copy_mutex_;
   // Non-null only during the cold metadata prepare. Once the immutable
   // context is published, cancellation touches readers but never the asset.
   __strong AVURLAsset* loading_asset_{nil};

@@ -37,6 +37,20 @@ enum class AppearanceTheme {
   System = 2,
 };
 
+// What the end of a video does (PersistentState::at_end), by the number the
+// state file stores. An unknown one (a newer WAM's) reads as Stop.
+enum class AtEnd {
+  // The last frame stays on screen.
+  Stop = 0,
+  // The next media file in the folder plays, in natural order.
+  Next = 1,
+  // The video starts again.
+  Loop = 2,
+};
+[[nodiscard]] constexpr AtEnd atEnd(int value) noexcept {
+  return value == 1 ? AtEnd::Next : value == 2 ? AtEnd::Loop : AtEnd::Stop;
+}
+
 // A remembered resume position. `used` orders entries by recency (larger is
 // newer) so a full cache evicts the least recently remembered entry; the file
 // stores entries oldest first and load() renumbers them in that order.
@@ -57,8 +71,10 @@ struct FileMemory {
     Off = 1,
     // The `subtitle_index`-th track the file itself carries.
     Embedded = 2,
-    // A subtitle file beside the media, by file name (`subtitle_file`).
+    // A filename beside the media, or an absolute path to an external subtitle.
     File = 3,
+    // The captions inside the video stream, listed once the first one plays.
+    ClosedCaptions = 4,
   };
   // Audio track ordinal in the file, and the native backend's id for it
   // (0: not known). -1: unset.
@@ -72,6 +88,11 @@ struct FileMemory {
   int volume = -1;
   // Playback rate, 0 unset.
   double speed = 0.0;
+  // The A-B loop in seconds, both -1 unset. Saved as a record of its own
+  // (`loop`): an older WAM skips a record it does not know, and refuses a
+  // `memory` record with more fields than it knows.
+  double loop_start = -1.0;
+  double loop_end = -1.0;
   std::uint64_t used = 0;
 
   bool operator==(const FileMemory&) const = default;
@@ -112,16 +133,19 @@ struct PersistentState {
   // matching VLC and IINA. Off leaves the video surface inert to the wheel;
   // the transport's own controls are unaffected either way.
   bool scroll_gestures = true;
+  // Speak each new subtitle line through VoiceOver (an accessibility
+  // announcement). Only ever acts while an assistive client is running, so
+  // the default can be on.
+  bool speak_subtitles = true;
   // The ceiling every window's volume may be raised to, in percent. The
   // Preferences window offers 100/125/150/200/300/400 and the default is 200.
   // Bounded to [100, 400]:
   // 100 disables amplification entirely and 400 is the native gain stage's
   // own kMaximumGain (+12 dB), which nothing may exceed.
   int maximum_volume = 200;
-  // At the end of a file opened on its own, play the next media file in its
-  // folder (natural order). Default on. Off still lists the folder for Next
-  // File / Previous File; only the automatic advance stops.
-  bool auto_advance = true;
+  // At the end of a file opened on its own. Whatever it is, the folder is
+  // listed for Next File / Previous File.
+  AtEnd at_end = AtEnd::Stop;
   // Per-file memory (FileMemory) also restores the volume and the speed
   // when these are on. Both default off: a quiet file should not make the
   // next one quiet, and a lecture at 1.5x is not how a film should open.
@@ -138,6 +162,9 @@ struct PersistentState {
   // Remember the play queue between launches (Preferences), default off.
   // The queue last edited or followed by any window: absolute local paths, at
   // most StateStore::kMaxSavedQueue, and the index that was playing.
+  // The language captions are also translated into (a kTranslationLanguages
+  // code); empty for none.
+  std::string caption_translation;
   int subtitle_scale = 100;
   int subtitle_raise = 0;
   bool remember_queue = false;

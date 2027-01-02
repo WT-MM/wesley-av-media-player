@@ -505,7 +505,6 @@ VideoDecoderStats SoftwareWmv3Decoder::stats() const noexcept {
   result.surfaceBudgetRejections = impl.surfaceBudgetRejections;
   result.pendingPresentationFrames = impl.pending ? 1U : 0U;
   result.peakPendingPresentationFrames = impl.pending ? 1U : 0U;
-  result.outputInterop = impl.options.outputInterop;
   result.requestedOutputPixelFormat =
       kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
   result.actualOutputPixelFormat =

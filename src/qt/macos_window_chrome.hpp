@@ -6,6 +6,7 @@
 #include <QRectF>
 #include <QSizeF>
 #include <QUrl>
+#include <QVariantMap>
 
 #include <functional>
 #include <memory>
@@ -19,7 +20,7 @@ namespace wam::macos_window_chrome {
 // Test-only window capture (the WAM_TEST_WINDOW_SCRIPT `videograb` verb).
 //
 // Writes a PNG of `window` AS COMPOSITED, which is the only way to see the
-// video on the layer-presentation route: the picture is an
+// native video: the picture is an
 // AVSampleBufferDisplayLayer that WindowServer composites below Qt's view, so
 // QQuickWindow::grabWindow() -- the existing `grab` verb -- returns the QML
 // scene with a hole where the video is. This reads the window back from the
@@ -53,6 +54,13 @@ namespace wam::macos_window_chrome {
 // -[NSApplication activateIgnoringOtherApps:] -- see test_seams.cpp.
 void adoptBackgroundLaunchPolicy();
 
+// Undoes Cmd-H, without activating the app.
+void unhideApplication();
+// Test-only: what Cmd-H does, and what it left.
+void hideApplicationForTest();
+bool applicationHidden();
+bool applicationActive();
+
 // Test-only, and the other half of WAM_TEST_BACKGROUND: makes `window` visible
 // and unoccluded WITHOUT activating this process.
 //
@@ -72,6 +80,12 @@ void adoptBackgroundLaunchPolicy();
 //     later activation of some other app cannot bury it again mid-measurement.
 // Call once per show. A null or not-yet-native window is a no-op.
 void orderFrontWithoutActivating(QWindow *window);
+
+// True while the quit being handled comes from macOS ending the session (log
+// out, restart, shut down), which must not wait for an answer.
+[[nodiscard]] bool quitEndsSession();
+// Test-only: the quit Apple event macOS sends at logout, to this process.
+void sendSessionEndQuitForTest();
 
 // Hides the whole application, the way Cmd-H does: every window goes away at
 // once and comes back exactly as it was when the app is unhidden. WAM pairs
@@ -99,6 +113,39 @@ void installApplicationReopenHandler(std::function<void()> handler);
 // matter which of them the user reached for. Installs once; later calls only
 // replace the handler.
 void installApplicationHideObserver(std::function<void()> handler);
+
+// System Settings > Accessibility > Display, as AppKit reports it right now.
+// Qt 6 surfaces only the contrast preference (QAccessibilityHints), so the
+// rest is read from NSWorkspace directly.
+struct AccessibilityDisplayOptions {
+  bool reduceMotion = false;
+  bool reduceTransparency = false;
+  bool increaseContrast = false;
+  bool differentiateWithoutColor = false;
+};
+[[nodiscard]] AccessibilityDisplayOptions accessibilityDisplayOptions();
+
+// How long the animated window zooms (Fit to Screen, Actual Size, Fill
+// Screen) take: 0 under Reduce Motion, which lands the frame in one step.
+[[nodiscard]] double zoomAnimationSeconds();
+
+// Lets a QML control give VoiceOver words for its value: an
+// `accessibleValueText` property on the control becomes its
+// AXValueDescription ("0:10 of 0:30" rather than "10.07"). Call once, after
+// QGuiApplication exists; a Qt whose bridge does not match is left alone.
+void installAccessibleValueDescriptions();
+
+// The system caption style, reduced to what WAM can draw: `color`,
+// `background`, `window` (QColor with opacity), `scale`, `edge` ("none",
+// "raised", "depressed", "uniform", "shadow"), `font` (family). A key is there
+// only when the user's style does not let the video override it, so the
+// default style changes nothing. `alwaysOn`: they prefer captions and SDH.
+[[nodiscard]] QVariantMap captionAppearance();
+
+// Calls `handler` whenever any of those options (or the caption style)
+// changes. Installs once; later
+// calls only replace the handler.
+void installAccessibilityDisplayObserver(std::function<void()> handler);
 
 // Configures `window`'s NSWindow for QuickTime-Player-style chrome: a
 // full-size content view with a transparent titlebar and permanently hidden
@@ -241,6 +288,8 @@ qreal setVividBoost(QWindow *window, qreal boost);
 [[nodiscard]] int windowLevel(QWindow *window);
 // Adds a local file to macOS's own recent documents (Dock menu, Finder).
 void noteRecentDocument(const QString &path);
+bool hasRecentDocuments();
+void clearRecentDocuments();
 
 } // namespace wam::macos_window_chrome
 
@@ -301,8 +350,7 @@ public:
   // first; with `filled` false, puts it back on that frame to the point. The
   // video letterboxes/pillarboxes itself inside the oversized window -- the
   // layer route's videoGravity is already AVLayerVideoGravityResizeAspect
-  // over a black layer background, and the non-layer route paints the same
-  // black backdrop -- so the bars cost nothing. Returns whether the frame
+  // over a black layer background, and mpv paints its own black bars -- so the bars cost nothing. Returns whether the frame
   // change was issued: false in fullscreen (which owns its frame outright),
   // for an un-fill while not filled, and while another frame change of this
   // window is in flight -- in which case the mode is unchanged.

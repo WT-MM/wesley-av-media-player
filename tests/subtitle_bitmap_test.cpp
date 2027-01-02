@@ -2,8 +2,11 @@
 #include "media/subtitle_pgs.hpp"
 #include "media/subtitle_vobsub.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -25,6 +28,10 @@ void expectEqual(T actual, T expected, const char* message) {
 }
 
 constexpr std::int64_t kSecond = 1'000'000'000;
+
+std::shared_ptr<const std::vector<std::uint8_t>> plane(std::vector<std::uint8_t> indices) {
+  return std::make_shared<const std::vector<std::uint8_t>>(std::move(indices));
+}
 
 // ---------------------------------------------------------------------------
 // Fixture builders. Every fixture is assembled from the byte layout the format
@@ -182,7 +189,7 @@ void testImageHelpers() {
   BitmapImage image;
   image.width = 2;
   image.height = 2;
-  image.indices = {0, 1, 1, 0};
+  image.indices = plane({0, 1, 1, 0});
   image.palette[0] = 0x00000000;  // transparent
   image.palette[1] = 0xFF00FF00;  // opaque green
   expect(image.consistent(), "a 2x2 image with four indices is consistent");
@@ -195,7 +202,7 @@ void testImageHelpers() {
   expectEqual<std::uint32_t>(bgra[1], 0xFF00FF00U, "index 1 expands green");
 
   BitmapImage blank = image;
-  blank.indices = {0, 0, 0, 0};
+  blank.indices = plane({0, 0, 0, 0});
   expect(isFullyTransparent(blank), "an all-index-0 image is fully transparent");
 
   // An image whose palette has no opaque entry is transparent whatever the
@@ -208,7 +215,7 @@ void testImageHelpers() {
   BitmapImage inconsistent;
   inconsistent.width = 4;
   inconsistent.height = 4;
-  inconsistent.indices = {0, 1};
+  inconsistent.indices = plane({0, 1});
   expect(!inconsistent.consistent(), "a short index plane is inconsistent");
   std::vector<std::uint32_t> unused;
   expect(!expandToBgra(inconsistent, &unused),
@@ -224,10 +231,10 @@ void testCropToOpaqueBounds() {
   cue.image.palette[0] = 0x00000000;
   cue.image.palette[1] = 0xFFFFFFFF;
   // A single opaque pixel at column 2, row 1.
-  cue.image.indices = {0, 0, 0, 0,
+  cue.image.indices = plane({0, 0, 0, 0,
                        0, 0, 1, 0,
                        0, 0, 0, 0,
-                       0, 0, 0, 0};
+                       0, 0, 0, 0});
   expect(cropToOpaqueBounds(&cue), "a mostly-empty image crops");
   expectEqual<std::uint32_t>(cue.image.width, 1, "crop width is the opaque box");
   expectEqual<std::uint32_t>(cue.image.height, 1, "crop height is the opaque box");
@@ -235,14 +242,14 @@ void testCropToOpaqueBounds() {
   // lands in the wrong place on screen.
   expectEqual<std::int32_t>(cue.x, 102, "crop shifts x by the trimmed columns");
   expectEqual<std::int32_t>(cue.y, 201, "crop shifts y by the trimmed rows");
-  expectEqual<std::uint8_t>(cue.image.indices[0], 1, "the opaque pixel survives");
+  expectEqual<std::uint8_t>(cue.image.indices->front(), 1, "the opaque pixel survives");
 
   // An already-tight image is left alone, origin included.
   BitmapCue tight;
   tight.x = 7;
   tight.image.width = 1;
   tight.image.height = 1;
-  tight.image.indices = {1};
+  tight.image.indices = plane({1});
   tight.image.palette[1] = 0xFFFFFFFF;
   expect(!cropToOpaqueBounds(&tight), "a tight image does not crop");
   expectEqual<std::int32_t>(tight.x, 7, "a tight image keeps its origin");
@@ -537,6 +544,163 @@ void testPgsEpochResetDropsStaleObjects() {
          "referencing an undefined object is reported");
 }
 
+// `length` pixels of `colour`, in the long run-length form.
+void appendRun(std::vector<std::uint8_t>& rle, std::uint8_t colour, int length) {
+  rle.insert(rle.end(), {0x00, static_cast<std::uint8_t>((colour != 0 ? 0xC0 : 0x40) | (length >> 8)),
+                         static_cast<std::uint8_t>(length & 0xFF)});
+  if (colour != 0) rle.push_back(colour);
+}
+
+// Two hours of 1500 captions, each faded in over `steps` palette updates as a
+// disc does it: one object, then compositions that change only the palette.
+BitmapSubtitleContent fadedTrack(int steps) {
+  pgs::TrackDecoder decoder;
+  for (int caption = 0; caption < 1500; ++caption) {
+    std::vector<std::uint8_t> rle;
+    for (int row = 0; row < 130; ++row) {
+      appendRun(rle, 0, 20);
+      appendRun(rle, 2, 4);  // the glyphs' soft edge
+      appendRun(rle, 1, 600 + caption % 200);
+      appendRun(rle, 2, 4);
+      rle.insert(rle.end(), {0x00, 0x00});
+    }
+    const std::int64_t start = caption * 4800 * (kSecond / 1000);
+    for (int step = 1; step <= steps; ++step) {
+      const auto alpha = static_cast<std::uint8_t>(255 * step / steps);
+      std::vector<std::uint8_t> set;
+      appendSegment(set, 0x16, pcsPayload(1920, 1080, 0, step == 1 ? 0x80 : 0x00, 0, true, 0, false, 500, 900));
+      // The edge is so faint that the first steps round it to transparent.
+      appendSegment(set, 0x14, {0, 0, 1, 235, 128, 128, alpha, 2, 16, 128, 128, static_cast<std::uint8_t>(alpha / 64)});
+      if (step == 1) appendSegment(set, 0x15, odsPayload(0, 900, 130, rle));
+      appendSegment(set, 0x80, {});
+      expect(decoder.appendBlock(set, start + step * (kSecond / 24)), "a fade step parses");
+    }
+    decoder.appendBlock(pgsClearBlock(), start + 3 * kSecond);
+  }
+  return decoder.finish(7200 * kSecond);
+}
+
+std::size_t distinctPictureBytes(const BitmapSubtitleContent& content) {
+  std::set<const void*> seen;
+  std::size_t bytes = 0;
+  for (const BitmapCue& cue : content.cues)
+    if (seen.insert(cue.image.indices.get()).second) bytes += cue.image.indices->size();
+  return bytes;
+}
+
+void testPgsFadeSharesOnePicture() {
+  const std::size_t unfaded = distinctPictureBytes(fadedTrack(1));
+  const BitmapSubtitleContent content = fadedTrack(9);
+  expect(!content.truncated, "a two-hour track of fading captions is kept whole");
+  expectEqual<std::size_t>(content.cues.size(), 1500 * 9, "every fade step is a cue");
+  expect(content.cues.back().startNanoseconds > 7195 * kSecond, "the last caption is there");
+  expectEqual(distinctPictureBytes(content), unfaded, "a fade holds no more pictures than none");
+  const BitmapCue& faint = content.cues[0];
+  const BitmapCue& full = content.cues[8];
+  expect(faint.x == full.x && faint.y == full.y, "the steps of a fade stay in place");
+  expect(faint.image.palette != full.image.palette, "each step keeps its own palette");
+}
+
+void testPgsRetainedBytesAreBoundedAcrossEpochs() {
+  // 13 KB per display set decodes to an 8.8 MB picture, and every set starts a
+  // new epoch with another picture. The track's cues are all kept, so the
+  // bound is on all of them.
+  constexpr std::size_t kFits = kMaximumBitmapIndexBytes / kMaximumBitmapPixels + 1;
+  pgs::TrackDecoder decoder;
+  for (std::size_t i = 0; i < kFits + 2; ++i) {
+    std::vector<std::uint8_t> rle;
+    appendRun(rle, 2, static_cast<int>(i) + 1);  // no two pictures alike
+    for (int row = 0; row < 2160; ++row) {
+      appendRun(rle, 1, 4096);
+      rle.insert(rle.end(), {0x00, 0x00});
+    }
+    std::vector<std::uint8_t> block;
+    appendSegment(block, 0x16, pcsPayload(4096, 2160, 0, 0x80, 0, true, 0, false, 0, 0));
+    appendSegment(block, 0x14, pdsPayload(0));
+    appendSegment(block, 0x15, odsPayload(0, 4096, 2160, rle));
+    appendSegment(block, 0x80, {});
+    decoder.appendBlock(block, static_cast<std::int64_t>(i) * kSecond);
+  }
+  const BitmapSubtitleContent content = decoder.finish(1000 * kSecond);
+  expectEqual<std::size_t>(content.cues.size(), kFits, "the cues stop at the byte bound");
+  expect(content.truncated, "and the track says it was truncated");
+}
+
+// A composition of one object of the running epoch, and the object if `rle` is
+// given, in as many segments as it takes.
+std::vector<std::uint8_t> pgsObject(std::uint16_t id, const std::vector<std::uint8_t>& rle) {
+  constexpr std::size_t kPart = 60'000;
+  std::vector<std::uint8_t> block;
+  appendSegment(block, 0x16, pcsPayload(100, 50, 0, 0x00, 0, true, id, false, 5, 7));
+  for (std::size_t at = 0; at < rle.size(); at += kPart) {
+    const auto begin = rle.begin() + static_cast<std::ptrdiff_t>(at);
+    const std::size_t size = std::min(kPart, rle.size() - at);
+    auto payload = odsPayload(id, 2, 2, {begin, begin + static_cast<std::ptrdiff_t>(size)},
+                              static_cast<std::uint8_t>((at == 0 ? 0x80 : 0) | (at + size == rle.size() ? 0x40 : 0)));
+    if (at == 0) {
+      const std::size_t whole = rle.size() + 4;
+      for (int i = 0; i < 3; ++i) payload[4 + i] = static_cast<std::uint8_t>(whole >> (16 - 8 * i));
+    }
+    appendSegment(block, 0x15, payload);
+  }
+  return block;
+}
+
+void testPgsEpochIsBounded() {
+  // Objects that are never replaced were kept until the next epoch, which a
+  // hostile track never begins: 335 KB of it took 290 MB. The newest are kept,
+  // so that a muxer that never begins one either has all its captions.
+  for (const std::size_t bytes : {std::size_t{8}, std::size_t{1'000'000}}) {
+    std::vector<std::uint8_t> rle = rle2x2Colour1();
+    rle.resize(bytes);
+    const int count = bytes == 8 ? 1'000 : 30;
+    pgs::TrackDecoder decoder;
+    decoder.appendBlock(pgsShowBlock(), 0);
+    for (int i = 1; i <= count; ++i)
+      decoder.appendBlock(pgsObject(static_cast<std::uint16_t>(i), rle), i * kSecond);
+    const std::int64_t recent = (count + 1) * kSecond, old = (count + 2) * kSecond;
+    decoder.appendBlock(pgsObject(static_cast<std::uint16_t>(count - 5), {}), recent);
+    decoder.appendBlock(pgsObject(1, {}), old);
+    const BitmapSubtitleContent content = decoder.finish(old + kSecond);
+    expectEqual<std::size_t>(content.cues.size(), static_cast<std::size_t>(count) + 2,
+                             "every new object of an endless epoch is shown, and a recent one again");
+    expect(!content.cues.empty() && content.cues.back().startNanoseconds == recent,
+           "an object from long ago is forgotten");
+  }
+}
+
+// One display set that shows a picture of this size 255 times.
+std::vector<std::uint8_t> pgsManyTimes(std::uint16_t width, std::uint16_t height) {
+  std::vector<std::uint8_t> composition = pcsPayload(4096, 2160, 0, 0x80, 0, true, 0, false, 0, 0);
+  const std::vector<std::uint8_t> object(composition.end() - 8, composition.end());
+  for (int i = 1; i < 255; ++i) composition.insert(composition.end(), object.begin(), object.end());
+  composition[10] = 255;
+  std::vector<std::uint8_t> block;
+  appendSegment(block, 0x16, composition);
+  appendSegment(block, 0x14, pdsPayload(0));
+  appendSegment(block, 0x15, odsPayload(0, width, height, {1}));
+  return block;
+}
+
+void testPgsCompositionIsBounded() {
+  // 2 KB, or 175 bytes of a zlib track, drew 255 pictures of 4096x2160: 1.4 s.
+  pgs::TrackDecoder decoder;
+  decoder.appendBlock(pgsManyTimes(4096, 2160), 0);
+  expectEqual<std::size_t>(decoder.finish(kSecond).cues.size(), 2, "two full screens are drawn and no more");
+  pgs::TrackDecoder small;
+  small.appendBlock(pgsManyTimes(200, 100), 0);
+  expectEqual<std::size_t>(small.finish(kSecond).cues.size(), 255, "small ones are not counted but measured");
+
+  // Cancelling does not wait for the end of a Block.
+  int probes = 0;
+  const wam::media::CancellationToken soon{&probes, [](const void* count) noexcept {
+    return ++*static_cast<int*>(const_cast<void*>(count)) > 10;
+  }};
+  pgs::TrackDecoder cancelled;
+  expect(!cancelled.appendBlock(pgsManyTimes(200, 100), 0, soon), "a cancelled Block is given up");
+  expect(probes == 11 && cancelled.finish(kSecond).cues.size() < 11, "in the middle of it");
+}
+
 // ---------------------------------------------------------------------------
 // VobSub
 // ---------------------------------------------------------------------------
@@ -718,6 +882,8 @@ void testVobsubDurationPolicy() {
                                 "the next sub-picture closes the previous one");
       expectEqual<std::int64_t>(content.cues[1].endNanoseconds, 20 * kSecond,
                                 "the last one is closed at finish");
+      expect(content.cues[0].image.indices == content.cues[1].image.indices,
+             "a repeated sub-picture is held once");
     }
   }
 }
@@ -746,7 +912,7 @@ void testCueLookup() {
     cue.endNanoseconds = end;
     cue.image.width = 1;
     cue.image.height = 1;
-    cue.image.indices = {1};
+    cue.image.indices = plane({1});
     cue.image.palette[1] = 0xFFFFFFFF;
     return cue;
   };
@@ -798,6 +964,10 @@ int main() {
   testPgsUnclosedCueIsClosedAtFinish();
   testPgsTransparentCompositionIsDropped();
   testPgsEpochResetDropsStaleObjects();
+  testPgsFadeSharesOnePicture();
+  testPgsRetainedBytesAreBoundedAcrossEpochs();
+  testPgsEpochIsBounded();
+  testPgsCompositionIsBounded();
   testVobsubIdxParsing();
   testVobsubRunLength();
   testVobsubSubPictureDecoding();

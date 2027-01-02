@@ -2,11 +2,8 @@
 #include "caption_backend.hpp"
 #include "wamkit/include/WAMKit/WAMCaption.h"
 #include <condition_variable>
-#include <fstream>
-#include <iomanip>
 #include <mutex>
 #include <optional>
-#include <sstream>
 
 namespace wam {
 // One WAMCaption operation at a time. Each begins a new generation; events
@@ -38,13 +35,9 @@ public:
     return std::async(std::launch::async, [this, generation, staging] {
       auto done = await(generation);
       if (!done.result.succeeded) return done.result;
-      std::ofstream output(staging, std::ios::trunc);
-      unsigned index = 0;
-      for (const auto& s : done.segments) if (s.final) {
-        output << ++index << '\n' << stamp(s.start) << " --> " << stamp(s.end)
-               << '\n' << s.text << "\n\n";
-      }
-      if (!output) return CaptionBackendResult{false,"Could not write Apple Speech staging file"};
+      std::vector<media::subtitles::Cue> cues;
+      for (const auto& s : done.segments) if (s.final) cues.push_back(cueFrom(s));
+      if (!writeSubRip(staging, cues)) return CaptionBackendResult{false,kCaptionsCutOff};
       return done.result;
     });
   }
@@ -68,12 +61,6 @@ private:
     std::optional<CaptionCapabilities> capabilities;
     std::vector<CaptionSegment> segments;
   };
-  static std::string stamp(double seconds) {
-    const auto n = static_cast<std::int64_t>(std::max(0.0, std::round(seconds*1000)));
-    std::ostringstream out; out << std::setfill('0') << std::setw(2) << n/3600000
-      << ':' << std::setw(2) << n/60000%60 << ':' << std::setw(2) << n/1000%60
-      << ',' << std::setw(3) << n%1000; return out.str();
-  }
   uint64_t begin(CaptionBackendEvents events) {
     std::lock_guard lock(mutex_);
     operation_ = Operation{++generation_, std::move(events), {}, {}, {}};

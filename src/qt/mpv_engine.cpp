@@ -9,6 +9,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QStorageInfo>
 #include <QTimer>
 
@@ -127,6 +128,13 @@ QString fallbackTitle(const QUrl &source) {
     return QFileInfo(source.toLocalFile()).fileName();
   const QString file_name = source.fileName();
   return file_name.isEmpty() ? source.host() : file_name;
+}
+
+// `text` without the user name, password and query (?token=...) of any address
+// in it: they are not for the log.
+static QString withoutSecrets(QString text) {
+  static const QRegularExpression address(QStringLiteral(R"((://)[^/?\s]*@|\?\S*=\S*)"));
+  return text.replace(address, QStringLiteral("\\1"));
 }
 
 // The classification of an open no router classified. Probing a mount is a
@@ -2084,20 +2092,19 @@ void MpvEngine::handleEndFile(const mpv_event_end_file &end) {
   if (end.reason == MPV_END_FILE_REASON_ERROR) {
     lineage.endStartupSync();
     lineage.endRecovery();
-    host_.updatePause(true);
-    host_.updateIdle(true);
-    host_.updateEof(false);
-    host_.resetTimeline();
-    host_.updateLoading(false);
-    host_.updateSource({});
-    host_.updateMediaTitle({});
-    host_.setRequestedSource({});
     lineage.committed_open.reset();
     lineage.error_entry = end.playlist_entry_id;
-    QString failure = QStringLiteral("Could not open this file: %1")
-                          .arg(mpvErrorDetail(end.error));
+    host_.updateEof(false);
+    host_.updateLoading(false);
+    QString failure = mpvErrorDetail(end.error) + QLatin1Char('.');
+    failure[0] = failure[0].toUpper();
+    // mpv blames the format of whatever a server sent, also when it sent nothing.
+    if (!host_.requestedSource().isLocalFile() &&
+        (end.error == MPV_ERROR_UNKNOWN_FORMAT || end.error == MPV_ERROR_LOADING_FAILED))
+      failure = QStringLiteral("The stream could not be opened.");
     NativeEngine *native = host_.nativeEngine();
-    host_.setLastError(native ? native->playbackFailureText(failure) : failure);
+    host_.failOpen(native ? native->playbackFailureText(failure) : failure);
+    host_.setRequestedSource({});
     if (native)
       native->fallbackPlaybackFailed();
   }
@@ -2449,7 +2456,7 @@ void MpvEngine::drainMpvEvents() {
       if (message && message->text) {
         qWarning().noquote().nospace()
             << "WAM media engine [" << (message->prefix ? message->prefix : "")
-            << "]: " << QString::fromUtf8(message->text).trimmed();
+            << "]: " << withoutSecrets(QString::fromUtf8(message->text).trimmed());
       }
       continue;
     }
@@ -2520,10 +2527,18 @@ void MpvEngine::drainMpvEvents() {
         // A title is trusted only from an entry known to be the current
         // request's (the open's or the committed file's, a redirect child
         // included); an outgoing file's late title is dropped.
-        if (!activeEntryIsCurrent() && !value.isEmpty())
+        const std::optional<QString> path = stringProperty("path"), name = stringProperty("filename");
+        // Nor is one whose file is gone already: it can no longer be told
+        // whether that title is only the address, password included.
+        if ((!activeEntryIsCurrent() || !path || !name) && !value.isEmpty())
           break;
         if (value.isEmpty())
           value = fallbackTitle(host_.source());
+        // For an address whose file has no title, mpv gives what follows the
+        // last slash, or all of it when nothing does: the password with it.
+        const QUrl address(path.value_or(QString()));
+        if (!address.host().isEmpty() && value == name)
+          value = fallbackTitle(address);
         host_.updateMediaTitle(value);
         break;
       }
@@ -2746,7 +2761,7 @@ void MpvEngine::play() {
   }
   const double fps = doubleProperty("estimated-vf-fps").value_or(0.0);
   if (host_.atEndForReplay(std::isfinite(fps) && fps > 0.0 ? 1.0 / fps : 0.0))
-    host_.seekTo(0.0);
+    host_.seekTo(host_.replayPosition());
   host_.updateEof(false);
   overrideIntendedPause(false);
   int paused = 0;
@@ -2773,14 +2788,16 @@ void MpvEngine::seek(double target) {
   host_.updatePosition(target);
 }
 
-void MpvEngine::selectSubtitleTrack(std::int64_t sid, bool renderBitmap) {
+bool MpvEngine::selectSubtitleTrack(std::int64_t sid, bool renderBitmap) {
   // Text comes through sub-text into the Qt overlay. Bitmap tracks have no
   // text representation and must be composited by the video renderer.
   lineage.render_bitmap_subtitle = renderBitmap;
   int visible = renderBitmap;
   setCoreProperty("sub-visibility", MPV_FORMAT_FLAG, &visible);
+  const auto asked = std::chrono::steady_clock::now();
   static_cast<void>(setTrackSelection("sid", sid));
   lineage.selected_subtitle_track_id = sid;
+  return std::chrono::steady_clock::now() - asked >= std::chrono::milliseconds(50);
 }
 
 bool MpvEngine::attachSubtitleFile(

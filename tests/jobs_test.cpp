@@ -4,6 +4,7 @@
 #include <iterator>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -45,7 +46,8 @@ void exitSuccessfullyOnTerm(int) { _exit(0); }
 int main(int argc, char** argv) {
   if (argc == 4 && std::string(argv[1]) == "--structured-child") {
     writeFile(argv[2], argv[3]);
-    return 0;
+    // FFmpeg ends at once if it cannot report progress on stdout.
+    return std::puts("progress") < 0 || std::fflush(stdout) != 0;
   }
   if ((argc == 2 || argc == 3) &&
       std::string(argv[1]) == "--structured-slow-child") {
@@ -105,12 +107,20 @@ int main(int argc, char** argv) {
   expect(trim != process.arguments.end(), "trim duration is present");
   expect(input != process.arguments.end() && trim < input,
          "trim duration is an input option before -i");
-  expect(std::find(process.arguments.begin(), process.arguments.end(),
-                   "atempo=2") != process.arguments.end(),
-         "audio is retimed");
-  expect(std::find(process.arguments.begin(), process.arguments.end(),
-                   "setpts=(PTS-STARTPTS)/2") != process.arguments.end(),
-         "video is retimed");
+  // One line per packet up to In, which is time zero: the picture showing
+  // there is the latest of them, whatever order they are stored in.
+  expect(wam::parseExportSource(
+             "Stream #0:0 -> #0:0 (copy)\n#tb 0: 1/1000\n"
+             "0, -1500, -1500, 1, 90, 0x1\n0, -1400, -250, 1, 90, 0x2\n"
+             "0, -1300, -900, 1, 90, 0x3\n0, 0, 40, 1, 90, 0x4\n")
+                 .picture_lead == 0.25,
+         "the picture showing at In is found");
+  // Stored order, because that is what the copied file starts with.
+  expect(wam::parseExportSource("#tb 0: 1/1000\n0, -1500, -1400, 1, 90, 0x1\n"
+                                "0, -1400, -1500, 1, 90, 0x2\n").copy_lead == 1.5,
+         "what a copy has before In is found");
+  expect(wam::parseExportSource("Invalid data found").picture_lead == 0.0,
+         "an unreadable source has no picture lead");
 #ifdef __APPLE__
   expect(std::find(process.arguments.begin(), process.arguments.end(),
                    "h264_videotoolbox") != process.arguments.end(),
@@ -157,9 +167,8 @@ int main(int argc, char** argv) {
            std::string(wam::exportFormatExtension(ExportFormat::Gif)) == ".gif",
            "each preset names the container extension FFmpeg selects by");
 
-    // The default preset, with no crop, must produce exactly the command it
-    // produced before presets existed. This is the regression that matters
-    // most: every existing export is this one.
+    // The default preset, with no crop, in full. This is the regression that
+    // matters most: most exports are this one.
     wam::EditOptions baseline;
     baseline.input = "/tmp/a file.mov";
     baseline.output = "/tmp/out.mp4";
@@ -167,11 +176,17 @@ int main(int argc, char** argv) {
     baseline.out_seconds = 8.0;
     baseline.speed = 2.0;
     const std::vector<std::string> expected_default = {
-        "-hide_banner", "-loglevel", "warning", "-nostdin", "-y",
+        "-hide_banner", "-loglevel", "level+warning", "-nostdin", "-y",
+        "-progress", "pipe:1", "-stats_period", "5",
         "-ss", "2", "-t", "6", "-i", "/tmp/a file.mov",
-        "-map", "0:v:0?", "-map", "0:a:0?",
-        "-filter:v", "setpts=(PTS-STARTPTS)/2",
-        "-filter:a", "atempo=2",
+        "-map", "0:V:0?", "-map", "0:a:0?",
+        "-filter:v",
+        "trim=end=6,setpts=if(gte(T\\,6-0.0005)*gt("
+        "(6-if(isnan(FR)\\,0.04\\,1/FR)*2)-PREV_INT\\,0.002)\\,"
+        "(6-if(isnan(FR)\\,0.04\\,1/FR)*2)/TB\\,PTS),"
+        "tpad=stop=1:stop_mode=clone,trim=end=6,setpts=PTS/2",
+        "-filter:a", "aresample=async=1:first_pts=0,atrim=end=6,atempo=2,dcshift=shift=0.00001",
+        "-t", "3", "-map_chapters", "-1",
 #ifdef __APPLE__
         "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-realtime", "1",
         "-q:v", "65", "-pix_fmt", "yuv420p",
@@ -183,7 +198,7 @@ int main(int argc, char** argv) {
         "/tmp/out.mp4"};
     expect(wam::buildExportProcess("ffmpeg", baseline).arguments ==
                expected_default,
-           "the default preset's argv is unchanged, element for element");
+           "the default preset's argv is as written here, element for element");
 
 #ifdef __APPLE__
     // Runnable regression guard: neither macOS preference may request x264.
@@ -267,8 +282,8 @@ int main(int argc, char** argv) {
                                   "-filter:v");
     expect(filter != cropped_command.arguments.end() &&
                std::next(filter) != cropped_command.arguments.end() &&
-               std::next(filter)->rfind("crop=", 0) == 0 &&
-               std::next(filter)->find(",setpts=") != std::string::npos,
+               std::next(filter)->find(",crop=") <
+                   std::next(filter)->rfind(",setpts=PTS/2"),
            "crop is composed BEFORE the retime in the video filter chain");
   }
 
@@ -332,6 +347,31 @@ int main(int argc, char** argv) {
            "commit atomically replaces the destination contents");
     expect(!std::filesystem::exists(completed_staging),
            "successful commit consumes the staging file");
+
+    // The overwrite question is answered before the job runs. Only the file
+    // it was about may be replaced.
+    const auto save = [&](const std::string& contents, auto replaces) {
+      const auto staging = wam::reserveExportStagingFile(destination, nullptr);
+      writeFile(staging, contents);
+      return wam::saveStagedFile(staging, destination, replaces);
+    };
+    const auto agreed = wam::lastWritten(destination);
+    expect(agreed && save("second", agreed) == destination &&
+               readFile(destination) == "second",
+           "the file agreed to is replaced");
+    // Some file systems stamp only whole seconds, or clock ticks.
+    std::filesystem::last_write_time(destination, *agreed + std::chrono::seconds(2));
+    expect(save("third", agreed) == directory / "existing 2.mp4" &&
+               readFile(destination) == "second" &&
+               readFile(directory / "existing 2.mp4") == "third",
+           "a file changed since the question is kept");
+    expect(save("fourth", std::optional<std::filesystem::file_time_type>{}) ==
+                   directory / "existing 3.mp4" &&
+               readFile(directory / "existing 2.mp4") == "third",
+           "a file created since the question is kept");
+    std::filesystem::remove(destination);
+    expect(save("fifth", agreed) == destination && readFile(destination) == "fifth",
+           "a destination that has gone is saved under its own name");
     std::filesystem::remove_all(directory);
   }
 
@@ -487,6 +527,26 @@ int main(int argc, char** argv) {
       job.wait();
       expect(job.succeeded(), "fast structured child preserves exit zero");
     }
+  }
+
+  {
+    // For a moment an exiting child is lost to setpgid (ESRCH) and not yet
+    // there for waitid. On macOS a few of these 300 are met in that moment.
+    int lost = 0;
+    for (int attempt = 0; attempt < 300; ++attempt) {
+      const int code = attempt % 2 == 0 ? 0 : 7;
+      const pid_t child = fork();
+      if (child == 0) _exit(code);
+      for (volatile int spin = 0; spin < attempt * 100; spin = spin + 1) {
+      }
+      const auto outcome = wam::detail::superviseChildGroup(
+          child, wam::detail::CancellationFlag{}, std::chrono::milliseconds(100), {});
+      const auto* exited = std::get_if<wam::detail::ChildExited>(&outcome);
+      const auto* unisolated = std::get_if<wam::detail::ChildUnisolated>(&outcome);
+      const int status = exited ? exited->status : unisolated ? unisolated->status.value_or(-1) : -1;
+      if (status == -1 || wam::detail::normalizedExitCode(status) != code) ++lost;
+    }
+    expect(lost == 0, std::to_string(lost) + " of 300 exiting children lost their exit code");
   }
 
   {
@@ -667,11 +727,14 @@ int main(int argc, char** argv) {
     const auto model = wam::captionModelSearch(nullptr);
     expect(!model.candidates.empty(),
            "the caption model has at least one known location");
-    expect(index("ggml-base.en.bin") < 0,
+    expect(index("ggml-base.bin") < 0,
            "the model is not searched for on the executable path");
-    expect(model.candidates.front().string().find("ggml-base.en.bin") !=
-               std::string::npos,
+    expect(model.candidates.front().filename() == "ggml-base.bin",
            "the model search looks for the pinned model file");
+    expect(wam::resolveTool(model, [](const std::filesystem::path& path) {
+             return path.filename() == "ggml-base.en.bin";
+           }).filename() == "ggml-base.en.bin",
+           "an app folder with only the older English model still captions");
   }
 
   std::cout << "jobs tests passed\n";

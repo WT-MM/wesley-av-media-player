@@ -48,10 +48,6 @@ class FakeOutput final : public NativeTrackedVideoOutput {
  public:
   explicit FakeOutput(NativeTrackedVideoOutputWakeSeam wake) : wake_(wake) {}
 
-  NativePresentationCapabilities presentationCapabilities()
-      const noexcept override {
-    return {};
-  }
   bool applyPresentationGeometry(wam::media::MediaDisplaySize,
                                  int quarterTurnDegrees) noexcept override {
     return quarterTurnDegrees == 0;

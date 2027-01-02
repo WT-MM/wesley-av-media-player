@@ -120,9 +120,7 @@ inline constexpr std::size_t kSoftwareVp8RendererRetainedSurfaces = 1;
 // IOSurface-backed NV12 drawn from a bounded CVPixelBufferPool. NV12 rather
 // than the planar y420 CoreVideo also accepts (measured: an
 // AVSampleBufferDisplayLayer displays both correctly, and the 3-plane copy is
-// ~2.5 us/frame cheaper at 1080p) because NV12 is the only 4:2:0 layout every
-// one of WAM's presentation routes can sample -- every route hard-assumes two
-// planes.
+// ~2.5 us/frame cheaper at 1080p) to match what the other decoders deliver.
 class SoftwareVp8Decoder final {
 public:
   explicit SoftwareVp8Decoder(VideoDecoderOptions options = {});

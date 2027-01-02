@@ -8,7 +8,9 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -21,7 +23,10 @@
 #include <string>
 #include <vector>
 
+#include "support/ebml_builder.hpp"
 #include "support/expect.hpp"
+#include "support/indexed_film.hpp"
+#include "support/vobsub_builder.hpp"
 
 namespace {
 
@@ -567,6 +572,492 @@ void testHeaderPassStaysOutOfClusters() {
          "the cue load does read inside Clusters, unlike the header pass");
 }
 
+// A film with one video track and one subtitle track, and one caption in its
+// first and its last Cluster.
+struct FilmShape {
+  std::size_t clusters{2};
+  std::size_t videoBlocksPerCluster{1};
+  bool unknownClusterSizes{false};
+  std::size_t cuePointsBeforeClusters{0};
+  // A Block of this size follows the first caption.
+  std::size_t hugeCaptionBytes{0};
+  std::string_view codec{"S_TEXT/UTF8"};
+  Bytes caption{std::byte{'H'}, std::byte{'i'}};
+};
+
+Bytes film(const FilmShape& shape) {
+  const auto track = [](std::uint64_t number, std::uint64_t type,
+                        std::string_view codec, const Bytes& more) {
+    Bytes entry = uintElement(0xD7, number);
+    append(entry, uintElement(0x73C5, number));
+    append(entry, uintElement(0x83, type));
+    append(entry, asciiElement(0x86, codec));
+    append(entry, more);
+    return element(0xAE, entry);
+  };
+  Bytes size = uintElement(0xB0, 64);
+  append(size, uintElement(0xBA, 48));
+  Bytes tracks = track(1, 1, "V_MPEG4/ISO/AVC", element(0xE0, size));
+  append(tracks, track(2, 0x11, shape.codec, {}));
+
+  Bytes segment = element(0x1549A966, uintElement(0x2AD7B1, 1'000'000));
+  append(segment, element(0x1654AE6B, tracks));
+
+  const auto captionGroup = [](const Bytes& caption) {
+    Bytes block{std::byte{0x82}, std::byte{0}, std::byte{0}, std::byte{0}};
+    append(block, caption);
+    Bytes group = element(0xA1, block);
+    append(group, uintElement(0x9B, 1'000));
+    return element(0xA0, group);
+  };
+  Bytes clusters;
+  std::uint64_t secondCluster = 0;
+  for (std::size_t index = 0; index < shape.clusters; ++index) {
+    Bytes body = uintElement(0xE7, index * 5'000);
+    for (std::size_t i = 0; i < shape.videoBlocksPerCluster; ++i)
+      append(body, element(0xA3, {std::byte{0x81}, std::byte{0}, std::byte{0},
+                                  std::byte{0}, std::byte{0}}));
+    if (index == 0 || index + 1 == shape.clusters)
+      append(body, captionGroup(shape.caption));
+    if (index == 0 && shape.hugeCaptionBytes != 0)
+      append(body, captionGroup(Bytes(shape.hugeCaptionBytes, std::byte{'x'})));
+    if (index == 1)
+      secondCluster = clusters.size();
+    if (shape.unknownClusterSizes) {
+      appendId(clusters, 0x1F43B675);
+      clusters.push_back(std::byte{0xFF});
+      append(clusters, body);
+    } else {
+      append(clusters, element(0x1F43B675, body));
+    }
+  }
+  if (shape.cuePointsBeforeClusters != 0) {
+    // One size for every CuePoint, so that the offset they state is known.
+    const auto cues = [&](std::uint64_t position) {
+      Bytes points;
+      for (std::size_t i = 0; i < shape.cuePointsBeforeClusters; ++i) {
+        Bytes time;
+        for (int shift = 24; shift >= 0; shift -= 8)
+          time.push_back(static_cast<std::byte>(i >> shift));
+        Bytes where = uintElement(0xF7, 1);
+        Bytes offset;
+        for (int shift = 24; shift >= 0; shift -= 8)
+          offset.push_back(static_cast<std::byte>(position >> shift));
+        append(where, element(0xF1, offset));
+        Bytes point = element(0xB3, time);
+        append(point, element(0xB7, where));
+        append(points, element(0xBB, point));
+      }
+      return element(0x1C53BB6B, points);
+    };
+    append(segment, cues(segment.size() + cues(0).size() + secondCluster));
+  }
+  append(segment, clusters);
+  // Chapters last, where an editor that adds them later puts them.
+  Bytes atom = uintElement(0x73C4, 1);
+  append(atom, uintElement(0x91, 0));
+  append(segment, element(0x1043A770, element(0x45B9, element(0xB6, atom))));
+  Bytes file = ebmlHeader();
+  append(file, element(0x18538067, segment));
+  return file;
+}
+
+std::span<const unsigned char> octets(const Bytes& bytes) {
+  return {reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size()};
+}
+
+void testLongFilmKeepsItsLastLine() {
+  // The parser once visited at most a million elements, whatever the file:
+  // the subtitles of a film with three AAC tracks stopped after an hour and
+  // forty minutes, and the load said that all was well.
+  for (const bool unknown : {false, true}) {
+    const TemporaryFile file(octets(film({.clusters = 101,
+                                          .videoBlocksPerCluster = 10'000,
+                                          .unknownClusterSizes = unknown})));
+    const SubtitleTrackInventory inventory =
+        inspectMatroskaSubtitleTracks(file.path());
+    expect(inventory.valid && inventory.tracks.size() == 1,
+           "a long film lists its subtitle track");
+    const SubtitleTrackLoad load = loadMatroskaSubtitleTrack(
+        file.path(), 2, subtitles::TextCodec::SubRip);
+    expect(load.ok && !load.truncated && load.cues.size() == 2 &&
+               load.cues.back().startNanoseconds == 500 * kSecond,
+           "a long film keeps the line past its millionth Block");
+    const chapters::ChapterLoad chapters = loadMatroskaChapters(file.path());
+    expect(chapters.ok && chapters.chapters.size() == 1,
+           "a long film keeps the chapters past its millionth Block");
+  }
+}
+
+void testSubtitlesDoNotNeedTheCues() {
+  // A file of nothing but key frames has one CuePoint for each, and the
+  // parser takes 65,536 of them. No caption and no chapter needs any.
+  const TemporaryFile file(
+      octets(film({.cuePointsBeforeClusters = 65'537})));
+  expect(inspectMatroskaSubtitleTracks(file.path()).tracks.size() == 1,
+         "a file with very many CuePoints lists its subtitle track");
+  const SubtitleTrackLoad load = loadMatroskaSubtitleTrack(
+      file.path(), 2, subtitles::TextCodec::SubRip);
+  expect(load.ok && !load.truncated && load.cues.size() == 2,
+         "a file with very many CuePoints loads its lines");
+  expect(loadMatroskaChapters(file.path()).chapters.size() == 1,
+         "a file with very many CuePoints loads its chapters");
+}
+
+void testReachedLimitIsReported() {
+  // A Block over the size limit ends the walk of its Cluster. The captions of
+  // the others are kept, and the load has to say that some are missing.
+  const TemporaryFile text(octets(film({.hugeCaptionBytes = 64U * 1024U + 1U})));
+  const SubtitleTrackLoad lines = loadMatroskaSubtitleTrack(
+      text.path(), 2, subtitles::TextCodec::SubRip);
+  expect(lines.ok && lines.truncated && lines.cues.size() == 2,
+         "a text track cut at a limit says so");
+
+  const TemporaryFile bitmap(octets(film({.hugeCaptionBytes = 1024U * 1024U + 1U,
+                                          .codec = "S_HDMV/PGS",
+                                          .caption = pgsPicture()})));
+  const BitmapSubtitleTrackLoad pictures = loadMatroskaBitmapSubtitleTrack(
+      bitmap.path(), 2, subtitles::BitmapCodec::HdmvPgs);
+  expect(pictures.ok && pictures.content.truncated &&
+             pictures.content.cues.size() == 2,
+         "a bitmap track cut at a limit says so");
+}
+
+// ---------------------------------------------------------------------------
+// The index (Cues), and when it is not enough.
+// ---------------------------------------------------------------------------
+
+// Every caption once, in order, whatever the index said.
+bool isWholeFilm(const SubtitleTrackLoad& load) {
+  if (!load.ok || load.truncated || load.cues.size() != kFilmCaptions)
+    return false;
+  for (std::size_t i = 0; i < kFilmCaptions; ++i) {
+    const std::int64_t start =
+        static_cast<std::int64_t>(i / 3) * 5 * kSecond + (i % 3 == 2 ? 3 : 1) * kSecond;
+    if (load.cues[i].startNanoseconds != start ||
+        load.cues[i].endNanoseconds != start + 3 * kSecond / 2 ||
+        load.cues[i].text != std::to_string(i))
+      return false;
+  }
+  return true;
+}
+
+struct FilmLoad {
+  SubtitleTrackLoad load;
+  std::size_t reads{0};
+};
+
+FilmLoad loadFilm(const Bytes& film) {
+  CountingReader reader(octets(film));
+  FilmLoad result{loadMatroskaSubtitleTrack(reader, 2, subtitles::TextCodec::SubRip)};
+  result.reads = reader.reads.size();
+  return result;
+}
+
+void testWholeIndexIsEnough() {
+  // The cost follows the captions and not the pictures between them: no more
+  // is read of a film ten times the size.
+  const FilmLoad small = loadFilm(indexedFilm({.pictureBytes = 40'000}));
+  const FilmLoad large = loadFilm(indexedFilm({.pictureBytes = 400'000}));
+  expect(isWholeFilm(small.load) && isWholeFilm(large.load),
+         "a whole index gives every caption");
+  expect(large.reads <= small.reads + 8 && large.reads < 4 * kFilmCaptions,
+         "a whole index costs a few reads for each caption");
+  for (const bool unknown : {false, true})
+    expect(isWholeFilm(loadFilm(indexedFilm({.unknownClusterSizes = unknown,
+                                       .unknownSegmentSize = unknown}))
+                           .load),
+           "the index leads into Clusters of unknown size");
+}
+
+void testInventoryStopsAtTheFirstCluster() {
+  // The SeekHead names the Cues behind the last Cluster, and proving that used
+  // to visit every Cluster of the film, on the thread that opens it.
+  const Bytes film = indexedFilm({});
+  CountingReader reader(octets(film));
+  expect(inspectMatroskaSubtitleTracks(reader).tracks.size() == 1, "the track is listed");
+  const std::uint64_t first = clusterDataRanges(octets(film)).front().first;
+  expect(std::all_of(reader.reads.begin(), reader.reads.end(),
+                     [first](const auto& read) { return read.second <= first; }),
+         "listing the tracks reads nothing behind the head of the film");
+}
+
+void testIndexThatProvesNothing() {
+  // Each of these leaves out captions, or might, and none may cost one.
+  const auto third = [](std::size_t caption) { return caption % 3 != 1; };
+  const auto tick = [](std::size_t caption, IndexedFilm::Entry& entry) {
+    entry.tick += caption % 3 == 1 ? 1 : 0;
+  };
+  const auto relative = [](std::size_t caption, IndexedFilm::Entry& entry) {
+    entry.relative += caption % 3 == 1 ? 1 : 0;
+  };
+  const auto cluster = [](std::size_t caption, IndexedFilm::Entry& entry) {
+    entry.cluster += caption % 3 == 1 ? 7 : 0;
+  };
+  const auto beyond = [](std::size_t caption, IndexedFilm::Entry& entry) {
+    (caption % 2 == 1 ? entry.cluster : entry.relative) = UINT64_MAX - caption;
+  };
+  const auto same = [](std::size_t, IndexedFilm::Entry& entry) {
+    entry = {1'000, entry.cluster, 0};
+  };
+  const std::pair<IndexedFilm, const char*> films[]{
+      {{.named = third}, "a count larger than the index"},
+      {{.named = third, .count = 24, .countedBy = "mkvmerge v89"},
+       "a count copied from a file of another writer"},
+      {{.named = third, .count = 24, .countedOn = "2026-12-31 23:59:59"},
+       "a count copied from a file of another day"},
+      {{.named = third, .count = 24, .countedTrack = 101}, "the count of another track"},
+      {{.named = third, .count = {}}, "no count"},
+      {{.named = [](std::size_t) { return false; }, .count = 0},
+       "an index of the pictures only"},
+      {{.named = [](std::size_t) { return false; }, .pictureIndex = false}, "an empty index"},
+      {{.lie = tick}, "an index with wrong times"},
+      {{.lie = relative}, "an index that points beside the captions"},
+      {{.lie = cluster}, "an index that points beside the Clusters"},
+      {{.lie = beyond}, "an index that points out of the file"},
+      {{.lie = same}, "an index that points at no Block"},
+      {{.relativePositions = false}, "an index without positions in the Cluster"},
+      {{.named = third, .count = {}, .unknownClusterSizes = true}, "Clusters of unknown size"},
+      {{.named = third, .count = {}, .unknownClusterSizes = true, .unknownSegmentSize = true},
+       "a Segment of unknown size"},
+  };
+  for (const auto& [shape, what] : films)
+    expect(isWholeFilm(loadFilm(indexedFilm(shape)).load),
+           (std::string("no caption is lost to ") + what).c_str());
+}
+
+// What a player shows after each step of a read.
+std::vector<SubtitleTrackLoad> steps(SubtitleTrackReader& reader) {
+  std::vector<SubtitleTrackLoad> shown;
+  for (bool more = true; more;) {
+    more = reader.readMore({});
+    SubtitleTrackLoad load = reader.text();
+    if (!load.unchanged)
+      shown.push_back(std::move(load));
+  }
+  return shown;
+}
+
+void testCaptionsComeInSteps() {
+  // Two thirds are in the index. They come first, from the playhead on, and
+  // the walk adds the others.
+  const Bytes film = indexedFilm({.named = [](std::size_t caption) { return caption % 3 != 1; },
+                            .count = {}});
+  CountingReader file(octets(film));
+  SubtitleTrackReader reader(file, 2, subtitles::TextCodec::SubRip, 41 * kSecond);
+  auto shown = steps(reader);
+  // 31 s, ten seconds before the playhead, is in the seventh Cluster.
+  expect(shown.size() == kFilmCaptions && shown.front().cues.size() == 1 &&
+             shown.front().cues.front().text == "18",
+         "the captions around the playhead come first");
+  expect(shown.size() == kFilmCaptions && shown[23].cues.size() == 24 &&
+             shown[23].cues.front().text == "0" && shown[24].cues.size() == 25 &&
+             shown[24].cues[13].text == "19",
+         "the walk begins at the playhead too");
+  expect(!shown.empty() && isWholeFilm(shown.back()),
+         "the last step has every caption once");
+
+  // With nothing to add, nothing is shown again: that is what would flicker.
+  const Bytes unproven = indexedFilm({.count = {}});
+  CountingReader again(octets(unproven));
+  SubtitleTrackReader second(again, 2, subtitles::TextCodec::SubRip);
+  expect(second.readMore(std::chrono::hours(1)) && second.onlyChecking(),
+         "the captions of the index can be shown before the walk begins");
+  expect(isWholeFilm(second.text()), "the index alone had every caption");
+  while (second.readMore({})) {
+  }
+  const SubtitleTrackLoad end = second.text();
+  expect(end.ok && end.unchanged && end.cues.empty(), "a walk that adds nothing says so");
+}
+
+void testForgedCaptionsGo() {
+  // A picture may hold any bytes, and the index may point there.
+  const Bytes forged = captionGroup(1'000, characterBytes("forged"));
+  const Bytes film = indexedFilm({.lie = [&](std::size_t caption, IndexedFilm::Entry& entry) {
+                              if (caption == 1)
+                                entry.relative -= 20'000 + forged.size();
+                            },
+                            .count = {},
+                            .inPicture = forged});
+  CountingReader file(octets(film));
+  SubtitleTrackReader reader(file, 2, subtitles::TextCodec::SubRip);
+  const auto shown = steps(reader);
+  expect(std::any_of(shown.begin(), shown.end(), [](const SubtitleTrackLoad& load) {
+           return std::any_of(load.cues.begin(), load.cues.end(),
+                              [](const subtitles::Cue& cue) { return cue.text == "forged"; });
+         }), "the index led into the picture");
+  expect(!shown.empty() && isWholeFilm(shown.back()),
+         "a caption that only the index knows is dropped after the walk");
+
+  // Or at what looks like a Cluster, from which a caption has another time.
+  Bytes cluster;
+  appendId(cluster, 0x1F43B675);
+  cluster.push_back(std::byte{0xFF});
+  append(cluster, uintElement(0xE7, 50'000));
+  const SubtitleTrackLoad late =
+      loadFilm(indexedFilm({.lie = [&](std::size_t caption, IndexedFilm::Entry& entry) {
+                              if (caption == 1)
+                                entry = {51'000, entry.cluster + 7 + entry.relative - 20'000 - cluster.size(),
+                                         20'000 + cluster.size() - 5};
+                            },
+                            .count = {},
+                            .inPicture = cluster})).load;
+  expect(isWholeFilm(late), "the walk corrects a time the index had wrong");
+}
+
+void testDamageCostsOneCluster() {
+  // The walk used to end at the first Block that could not be read, and the
+  // captions after it were lost without a word.
+  const SubtitleTrackLoad load =
+      loadFilm(indexedFilm({.pictureIndex = false, .relativePositions = false, .damaged = 4})).load;
+  expect(isWholeFilm(load), "the Clusters after a damaged one are still read");
+}
+
+// A disk that goes away after a number of reads.
+class FailingReader final : public wam::media::SeekableByteReader {
+ public:
+  FailingReader(const Bytes& bytes, std::size_t good) : file_(octets(bytes)), good_(good) {}
+  [[nodiscard]] std::uint64_t size() const noexcept override { return file_.size(); }
+  [[nodiscard]] bool readAt(std::uint64_t offset,
+                            std::span<std::byte> destination) noexcept override {
+    return ++reads <= good_ ? file_.readAt(offset, destination) : false;
+  }
+  std::size_t reads{0};
+
+ private:
+  CountingReader file_;
+  std::size_t good_;
+};
+
+void testLostDiskEndsTheRead() {
+  const Bytes film = indexedFilm({.count = {}});
+  const std::size_t all = loadFilm(film).reads;
+  for (std::size_t good = 0; good < all; ++good) {
+    FailingReader reader(film, good);
+    const SubtitleTrackLoad load =
+        loadMatroskaSubtitleTrack(reader, 2, subtitles::TextCodec::SubRip);
+    // Every read of a dead network drive can take half a minute.
+    expect(!load.ok && !load.error.empty() && reader.reads <= good + 4,
+           "a read error ends the load and is reported");
+  }
+}
+
+void testChangedFileIsReported() {
+  const TemporaryFile file(octets(indexedFilm({.count = {}})));
+  SubtitleTrackReader reader(file.path(), 2, subtitles::TextCodec::SubRip);
+  expect(reader.readMore({}) && reader.text().ok, "the first step is fine");
+  std::ofstream(file.path(), std::ios::binary | std::ios::app) << "more";
+  expect(!reader.readMore({}) && !reader.text().ok,
+         "a file still being written ends the read and says so");
+}
+
+void testBitmapTracks() {
+  // A picture at the first second of every Cluster, taken away at the third. A
+  // PGS decoder needs them in the order of the file, whatever order the reader
+  // came by them in.
+  const auto payload = [](std::size_t caption) {
+    return caption % 3 == 1 ? pgsPicture() : pgsClear();
+  };
+  const auto isWhole = [](const BitmapSubtitleTrackLoad& load) {
+    if (!load.ok || load.content.cues.size() != kFilmClusters)
+      return false;
+    for (std::size_t i = 0; i < kFilmClusters; ++i) {
+      const std::int64_t cluster = static_cast<std::int64_t>(i) * 5 * kSecond;
+      if (load.content.cues[i].startNanoseconds != cluster + kSecond ||
+          load.content.cues[i].endNanoseconds != cluster + 3 * kSecond)
+        return false;
+    }
+    return true;
+  };
+  const auto noPictures = [](std::size_t caption) { return caption % 3 != 1; };
+  const auto noEnds = [](std::size_t caption) { return caption % 3 != 2; };
+  for (const auto& shape : {IndexedFilm{.codec = "S_HDMV/PGS", .payload = payload},
+                            IndexedFilm{.named = noPictures, .codec = "S_HDMV/PGS", .payload = payload},
+#ifdef __APPLE__  // As mkvmerge writes them. Only the macOS build has zlib.
+                            IndexedFilm{.codec = "S_HDMV/PGS",
+                                        .payload = [&](std::size_t caption) { return zlibStream(payload(caption)); },
+                                        .trackExtras = contentEncodings(0)},
+#endif
+                            IndexedFilm{.named = noEnds, .codec = "S_HDMV/PGS", .payload = payload}}) {
+    const Bytes film = indexedFilm(shape);
+    CountingReader file(octets(film));
+    SubtitleTrackReader reader(file, 2, subtitles::TextCodec::Unknown, 41 * kSecond);
+    BitmapSubtitleTrackLoad last;
+    while (reader.readMore({})) {
+      auto load = reader.bitmaps(subtitles::BitmapCodec::HdmvPgs);
+      expect(load.ok, "every step of a bitmap track can be shown");
+      if (!load.unchanged)
+        last = std::move(load);
+    }
+    auto load = reader.bitmaps(subtitles::BitmapCodec::HdmvPgs);
+    expect(isWhole(load.unchanged ? last : load), "a PGS track has every picture, each with its end");
+  }
+
+  IndexedFilm dvd{.codec = "S_VOBSUB", .payload = [](std::size_t) {
+                    const auto packet = wam::test::vobsubPacket(50, false);
+                    const auto bytes = std::as_bytes(std::span(packet));
+                    return Bytes(bytes.begin(), bytes.end());
+                  }};
+  const Bytes film = indexedFilm(dvd);
+  CountingReader file(octets(film));
+  const auto load = loadMatroskaBitmapSubtitleTrack(file, 2, subtitles::BitmapCodec::VobSub);
+  expect(load.ok && load.content.cues.size() == kFilmCaptions && file.reads.size() < 4 * kFilmCaptions,
+         "the index serves a VobSub track");
+}
+
+void testCompressedTracks() {
+  const auto number = [](std::size_t caption) { return characterBytes(std::to_string(caption)); };
+#ifdef __APPLE__  // Only the macOS build has zlib; elsewhere mpv plays these tracks.
+  for (const bool counted : {false, true}) {
+    IndexedFilm shape{.payload = [&](std::size_t caption) { return zlibStream(number(caption)); },
+                      .trackExtras = contentEncodings(0)};
+    if (!counted)
+      shape.count.reset();
+    expect(isWholeFilm(loadFilm(indexedFilm(shape)).load), "a zlib track is unpacked");
+  }
+  const SubtitleTrackLoad damaged =
+      loadFilm(indexedFilm({.payload = [&](std::size_t caption) {
+                              Bytes stream = zlibStream(number(caption));
+                              if (caption == 5)
+                                stream.pop_back();
+                              return stream;
+                            },
+                            .trackExtras = contentEncodings(0)})).load;
+  expect(damaged.ok && damaged.cues.size() == kFilmCaptions - 1, "a damaged stream costs its own caption");
+#else
+  const SubtitleTrackLoad packed = loadFilm(indexedFilm({.trackExtras = contentEncodings(0)})).load;
+  expect(!packed.ok && !packed.error.empty() && packed.cues.empty(), "a zlib track is refused, not shown as text");
+#endif
+  const SubtitleTrackLoad stripped =
+      loadFilm(indexedFilm({.payload = number, .trackExtras = contentEncodings(3, characterBytes("No. "))})).load;
+  expect(stripped.cues.size() == kFilmCaptions && stripped.cues.front().text == "No. 0",
+         "what was taken off the front of every frame is put back");
+  for (const Bytes& encodings : {contentEncodings(1), contentEncodings(2)}) {
+    const SubtitleTrackLoad unknown = loadFilm(indexedFilm({.trackExtras = encodings})).load;
+    expect(!unknown.ok && !unknown.error.empty() && unknown.cues.empty(),
+           "bzip2 and LZO are refused, not shown as text");
+  }
+}
+
+void testHostileIndexIsBounded() {
+  // Every entry names a BlockGroup of a hundred thousand two-byte children and
+  // no Block.
+  Bytes voids;
+  for (std::size_t i = 0; i < 100'000; ++i)
+    append(voids, element(0xEC, {}));
+  const Bytes group = element(0xA0, voids);
+  const Bytes film = indexedFilm({.lie = [&](std::size_t, IndexedFilm::Entry& entry) {
+                                    entry.relative -= 20'000 + group.size();
+                                  },
+                                  .count = {},
+                                  .inPicture = group});
+  CountingReader file(octets(film));
+  SubtitleTrackReader reader(file, 2, subtitles::TextCodec::SubRip);
+  for (std::size_t entry = 0; entry < kFilmCaptions; ++entry)
+    expect(reader.readMore({}), "the entries are read one by one");
+  expect(file.reads.size() < 5 * kFilmCaptions, "what one entry may cost is bounded");
+}
+
 }  // namespace
 
 int main() {
@@ -578,6 +1069,20 @@ int main() {
   testMissingAndMalformedFiles();
   testCancellation();
   testHeaderPassStaysOutOfClusters();
+  testLongFilmKeepsItsLastLine();
+  testSubtitlesDoNotNeedTheCues();
+  testReachedLimitIsReported();
+  testWholeIndexIsEnough();
+  testInventoryStopsAtTheFirstCluster();
+  testIndexThatProvesNothing();
+  testCaptionsComeInSteps();
+  testForgedCaptionsGo();
+  testDamageCostsOneCluster();
+  testLostDiskEndsTheRead();
+  testChangedFileIsReported();
+  testBitmapTracks();
+  testCompressedTracks();
+  testHostileIndexIsBounded();
   if (failures != 0) {
     std::cerr << failures << " Matroska subtitle test(s) failed\n";
     return EXIT_FAILURE;

@@ -66,8 +66,12 @@ public:
   virtual void updateDuration(double duration) = 0;
   virtual void updatePosition(double position) = 0;
   virtual void setLastError(const QString &error) = 0;
-  // Replay-from-start at the end, and the controller's seek (either route).
+  // The file could not be opened: empties the player, then says why.
+  virtual void failOpen(const QString &reason) = 0;
+  // Replay at the end, where it starts from, and the controller's seek
+  // (either route).
   [[nodiscard]] virtual bool atEndForReplay(double frame_duration) const = 0;
+  [[nodiscard]] virtual double replayPosition() const = 0;
   virtual void seekTo(double seconds) = 0;
   // A transport snapshot assigned in one step while the engine still gates
   // observations, then announced: no signal handler sees half of it.
@@ -583,7 +587,9 @@ public:
   void pause();
   void seek(double target);
   // `sid` 0 deselects.
-  void selectSubtitleTrack(std::int64_t sid, bool renderBitmap = false);
+  // True when a paused mpv is still reading the track's line: it waits 50 ms
+  // for it here, then goes on by itself. Else it has the line, or missed it.
+  bool selectSubtitleTrack(std::int64_t sid, bool renderBitmap = false);
   // `select` false adds the track without selecting it (sub-add's "auto").
   bool attachSubtitleFile(const std::filesystem::path &subtitle,
                           bool select = true);

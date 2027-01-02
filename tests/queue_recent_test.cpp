@@ -39,6 +39,28 @@ void nfdSiblingListedOnce() {
   EXPECT(!entries.empty() && entries.front() == opened);
 }
 
+void clearsSystemRecentDocuments() {
+  QTemporaryDir folder(QDir::currentPath() + "/recent-clear-XXXXXX");
+  REQUIRE(folder.isValid());
+  wam::StateStore store(folder.filePath("state.tsv").toStdString());
+  wam::qt::AppSettings settings(store);
+  bool registered = true;
+  int clears = 0;
+  settings.setSystemRecentDocuments([&] { return registered; }, [&] {
+    registered = false;
+    ++clears;
+  });
+  for (bool privateEntry : {false, true}) {
+    registered = true;
+    if (privateEntry)
+      settings.noteRecentFile(folder.filePath("movie.mp4"));
+    EXPECT(settings.canClearRecentFiles());
+    settings.clearRecentFiles();
+    EXPECT(!registered && settings.recentFiles().isEmpty() && !settings.canClearRecentFiles());
+  }
+  EXPECT(clears == 2);
+}
+
 void recentPathsOnNetworkVolumesAreNotChecked() {
   using wam::qt::AppSettings;
   const QString home = QStringLiteral("/Users/me");
@@ -57,6 +79,7 @@ void recentPathsOnNetworkVolumesAreNotChecked() {
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
   nfdSiblingListedOnce();
+  clearsSystemRecentDocuments();
   recentPathsOnNetworkVolumesAreNotChecked();
   return failures == 0 ? 0 : 1;
 }

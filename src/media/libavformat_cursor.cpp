@@ -59,6 +59,104 @@ struct LibavformatCursor::Impl {
   enum class IoFault : std::uint8_t { None, FileChanged, Budget };
   IoFault ioFault{IoFault::None};
   bool fragmented{};
+  ByteRange moov{};
+  // The file as fmp4 reads it: what the AVIO callbacks check, it checks.
+  struct Bytes final : SeekableByteReader {
+    Impl &owner;
+    explicit Bytes(Impl &impl) noexcept : owner(impl) {}
+    std::uint64_t size() const noexcept override {
+      return static_cast<std::uint64_t>(owner.extent);
+    }
+    bool readAt(std::uint64_t offset, std::span<std::byte> out) noexcept override {
+      while (!out.empty()) {
+        if (owner.cancelled() || !owner.sameFile())
+          return false;
+        const auto got = ::pread(owner.fd, out.data(), out.size(), off_t(offset));
+        if (got < 0 && errno == EINTR)
+          continue;
+        if (got <= 0)
+          return false;
+        offset += std::uint64_t(got);
+        out = out.subspan(std::size_t(got));
+      }
+      return true;
+    }
+  };
+  // One owner per buffer, and none grows once a cursor plays. The memory is
+  // left unset, so that what a file does not need is never resident.
+  struct Buffer {
+    std::unique_ptr<std::byte[]> bytes;
+    std::size_t size;
+    explicit Buffer(std::size_t count) : bytes(new std::byte[count]), size(count) {}
+    std::span<std::byte> span() const noexcept { return {bytes.get(), size}; }
+  };
+  // Packets from the fragment tables of an MP4, in place of libavformat's.
+  struct Tables {
+    // libavformat's own first packet of a stream: it fixes what the edit list
+    // does to the container's times, and proves that both read the same file.
+    struct First {
+      std::int64_t pts{}, dts{}, duration{}, position{-1};
+      int size{};
+      std::uint32_t skipStart{};
+      bool key{};
+    };
+    Bytes file;
+    Buffer tableMemory, mediaMemory;
+    fmp4::Window window, media;
+    fmp4::Walk walk;
+    fmp4::Sample sample{};
+    struct Duration {
+      std::uint32_t ticks{};
+      MediaTime time{};
+    };
+    std::array<Duration, fmp4::Walk::kLanes> duration{};
+    std::array<First, fmp4::Walk::kLanes> first{};
+    Fragments found;                  // what a scan has found so far
+    std::uint8_t h264LengthBytes{};   // before each NAL unit, if it is H.264
+    const Fragments::Lane *playing{}; // or the lane of one that is done
+    Tables(Impl &impl, std::uint64_t begin, std::span<const fmp4::Track> tracks,
+           const fmp4::Movie *movie, std::size_t mediaBytes)
+        : file(impl), tableMemory(kIoBytes), mediaMemory(mediaBytes),
+          window(file, tableMemory.span()), media(file, mediaMemory.span()),
+          walk(window, begin, file.size(), tracks, movie) {}
+    // Whether decoding can start at the H.264 sample just read: at an IDR
+    // picture, or after a recovery point. libavformat asks the media too, not
+    // the container, since there are muxers that call every sample a sync
+    // sample. The bytes mostly came with the tables.
+    bool startsDecode() noexcept {
+      const auto end = sample.offset + sample.size;
+      bool recovery = false;
+      const auto peek = [&](std::uint64_t offset, std::size_t count) {
+        const auto *held = window.held(offset, count);
+        return held ? held : media.at(offset, count, std::min(end, offset + 1024));
+      };
+      for (auto at = sample.offset; end - at > h264LengthBytes;) {
+        const auto *header = peek(at, h264LengthBytes + 1U);
+        if (header == nullptr)
+          return false;
+        std::uint64_t length = 0;
+        for (unsigned i = 0; i < h264LengthBytes; ++i)
+          length = length << 8U | std::to_integer<std::uint64_t>(header[i]);
+        const auto type = std::to_integer<unsigned>(header[h264LengthBytes]) & 31U;
+        at += h264LengthBytes;
+        if (length == 0 || length > end - at)
+          return false;
+        if (type == 5)
+          return true;
+        if (type >= 1 && type < 5)
+          return recovery;
+        if (type == 6 && length > 1) {
+          const auto *message = peek(at + 1, 1);
+          recovery = recovery || (message && *message == std::byte{6});
+        }
+        at += length;
+      }
+      return false;
+    }
+  };
+  std::optional<fmp4::Movie> movie; // set if the scan may read the tables
+  std::unique_ptr<Tables> tables;
+  bool unfit{}; // the tables need libavformat after all
   ~Impl() {
     if (packet)
       avcodec::api().av_packet_free(&packet);
@@ -85,7 +183,10 @@ struct LibavformatCursor::Impl {
     return static_cast<Impl *>(opaque)->cancelled();
   }
   bool sameFile() noexcept {
-    if (FileIdentity::of(fd) == identity) return true;
+    const auto now = FileIdentity::of(fd);
+    // Fragments are only ever added behind those the tables were read from.
+    if (now && (*now == identity || ((movie || tables) && now->grownFrom(identity))))
+      return true;
     ioFault = IoFault::FileChanged;
     return false;
   }
@@ -211,6 +312,16 @@ struct LibavformatCursor::Impl {
   return probe.inspectTail(error) &&
          (probe.extent + 8 <= std::int64_t(identity->size) || probe.fragmented);
   }
+  // The caller opens the file again without tables, which finds any fault of
+  // the file itself once more.
+  void failUnfit(std::string &error) {
+    unfit = true;
+    error = "LibavformatFragmentTables";
+  }
+  const char *readFault() const noexcept {
+    return ioFault == IoFault::FileChanged ? "LibavformatFileChanged"
+                                           : "LibavformatPacketReadFailed";
+  }
   bool inspectTail(std::string &error, MediaRefusalClass *refusal = nullptr) {
     std::array<unsigned char, 16> box{};
     if (::pread(fd, box.data(), box.size(), 0) < 8)
@@ -257,8 +368,10 @@ struct LibavformatCursor::Impl {
         extent = fragment >= 0 ? fragment : offset;
         break;
       }
-      if (!std::memcmp(box.data() + 4, "moov", 4))
+      if (!std::memcmp(box.data() + 4, "moov", 4)) {
         init = true;
+        moov = {std::uint64_t(offset), length};
+      }
       if (!std::memcmp(box.data() + 4, "mdat", 4))
         fragment = -1;
       offset += length;
@@ -311,7 +424,7 @@ bool LibavformatCursor::open(const std::filesystem::path &path,
 }
 bool LibavformatCursor::open(const std::filesystem::path &path,
                              CancellationToken cancellation, std::string &error,
-                             MediaRefusalClass *refusal) {
+                             MediaRefusalClass *refusal, bool tables) {
   // Opened means impl_ is set: a failed open leaves the cursor closed.
   impl_.reset();
   auto opening = std::make_unique<Impl>();
@@ -331,6 +444,13 @@ bool LibavformatCursor::open(const std::filesystem::path &path,
   s.extent = std::int64_t(identity->size);
   if (!s.inspectTail(error, refusal) || !s.load(error))
     return false;
+  if (tables && s.fragmented) {
+    Impl::Bytes file(s);
+    const Impl::Buffer memory(kIoBytes);
+    fmp4::Window window(file, memory.span());
+    if (fmp4::readMovie(window, s.moov, s.movie.emplace()) != fmp4::Status::Ok)
+      s.movie.reset();
+  }
   auto *buffer =
       static_cast<unsigned char *>(avcodec::api().av_mallocz(kIoBytes));
   s.io = s.api.avio_alloc_context(buffer, kIoBytes, 0, &s, &Impl::readBytes,
@@ -348,6 +468,9 @@ bool LibavformatCursor::open(const std::filesystem::path &path,
   s.format->io_open = &Impl::rejectExternalIo;
   s.format->pb = s.io;
   s.format->flags |= AVFMT_FLAG_CUSTOM_IO;
+  // Otherwise it reads every moof now and keeps an entry for every sample.
+  if (s.movie)
+    s.format->flags |= AVFMT_FLAG_IGNIDX;
   s.format->interrupt_callback = {&Impl::interrupt, &s};
   s.format->probesize = kProbeBytes;
   s.format->max_analyze_duration = 2 * AV_TIME_BASE;
@@ -388,6 +511,12 @@ LibavformatCursor::Read LibavformatCursor::read(Packet &out,
   auto &s = *impl_;
   if (s.cancelled())
     return Read::Cancelled;
+  if (s.tables)
+    return readTables(out, error);
+  if (s.unfit) {
+    s.failUnfit(error);
+    return Read::Failed;
+  }
   if (!s.sameFile()) {
     error = "LibavformatFileChanged";
     return Read::Failed;
@@ -440,6 +569,7 @@ LibavformatCursor::Read LibavformatCursor::read(Packet &out,
   out.corrupt = p.flags & AV_PKT_FLAG_CORRUPT;
   out.bytes = {reinterpret_cast<const std::byte *>(p.data),
                std::size_t(p.size)};
+  out.size = out.bytes.size();
   for (int i = 0; i < p.side_data_elems; ++i) {
     const auto &data = p.side_data[i];
     if (data.type == AV_PKT_DATA_SKIP_SAMPLES && data.size >= 10) {
@@ -462,8 +592,201 @@ LibavformatCursor::Read LibavformatCursor::read(Packet &out,
   }
   return Read::Packet;
 }
+// Times are libavformat's: the container's, moved by what the edit list moves
+// them, which the scan learned from libavformat's first packet of the stream.
+LibavformatCursor::Read LibavformatCursor::readTables(Packet &out, std::string &error) {
+  auto &s = *impl_;
+  auto &t = *s.tables;
+  auto &sample = t.sample;
+  switch (t.walk.next(sample, s.cancellation)) {
+  case fmp4::Status::Ok: break;
+  case fmp4::Status::End: return Read::End;
+  case fmp4::Status::Cancelled: return Read::Cancelled;
+  case fmp4::Status::ReadFailed:
+    if (s.cancelled())
+      return Read::Cancelled;
+    error = s.readFault();
+    return Read::Failed;
+  default: s.failUnfit(error); return Read::Failed;
+  }
+  if (sample.size > kPacketBytes) {
+    error = "LibavformatPacketLimit";
+    return Read::Failed;
+  }
+  if (!t.playing) {
+    auto &lane = t.found.lanes[sample.lane];
+    if (lane.starts.empty()) {
+      const auto &first = t.first[sample.lane];
+      const auto decodeShift = __int128(first.dts) - sample.decodeTime;
+      const auto presentationShift =
+          __int128(first.pts) - sample.decodeTime - sample.compositionOffset;
+      if (first.position != std::int64_t(sample.offset) || first.size != int(sample.size) ||
+          first.duration != sample.duration || first.key != sample.key ||
+          presentationShift < decodeShift || decodeShift < INT64_MIN / 4 ||
+          presentationShift > INT64_MAX / 4) {
+        s.failUnfit(error);
+        return Read::Failed;
+      }
+      lane.decodeShift = std::int64_t(decodeShift);
+      lane.presentationShift = std::int64_t(presentationShift);
+      lane.skipStart = first.skipStart;
+    }
+    // libavformat delays a whole track by its most negative offset. It has seen
+    // those of the first fragment only.
+    if (lane.decodeShift > lane.presentationShift + sample.compositionOffset) {
+      s.failUnfit(error);
+      return Read::Failed;
+    }
+    if (sample.key && !lane.audio && t.h264LengthBytes != 0 && !t.startsDecode()) {
+      s.failUnfit(error);
+      return Read::Failed;
+    }
+    if (sample.opensFragment)
+      lane.starts.push_back(t.walk.fragment(sample));
+    lane.largestSample = std::max(lane.largestSample, sample.size);
+  }
+  const auto &lane = t.playing ? *t.playing : t.found.lanes[sample.lane];
+  const auto unrepresentable = [&] {
+    error = "LibavformatTimestampUnrepresentable";
+    return Read::Failed;
+  };
+  const auto stamp = [&](__int128 value, MediaTime &result) {
+    if (value <= INT64_MIN || value > INT64_MAX)
+      return false;
+    const auto exact =
+        avcodecExactTime(std::int64_t(value), 1, std::int32_t(lane.track.timescale));
+    if (exact)
+      result = *exact;
+    return exact.has_value();
+  };
+  // To reduce a time costs more than the rest of this, and two of the three
+  // are mostly known already.
+  const auto decoded = __int128(sample.decodeTime) + lane.decodeShift;
+  const auto shown =
+      __int128(sample.decodeTime) + sample.compositionOffset + lane.presentationShift;
+  auto &duration = t.duration[sample.lane];
+  if (duration.ticks != sample.duration) {
+    duration.ticks = sample.duration;
+    if (!stamp(sample.duration, duration.time))
+      return unrepresentable();
+  }
+  out.duration = duration.time;
+  if (!stamp(decoded, out.dts))
+    return unrepresentable();
+  out.pts = out.dts;
+  if (shown != decoded && !stamp(shown, out.pts))
+    return unrepresentable();
+  out.stream = lane.stream;
+  out.size = sample.size;
+  out.key = sample.key;
+  if (sample.decodeTime == lane.starts.front().decodeTime)
+    out.skipStart = lane.skipStart;
+  return !t.playing || load(out, error) ? Read::Packet
+         : s.cancelled()                ? Read::Cancelled
+                                        : Read::Failed;
+}
+bool LibavformatCursor::load(Packet &packet, std::string &error) {
+  if (!packet.bytes.empty())
+    return true;
+  auto &t = *impl_->tables;
+  const auto end = t.sample.offset + t.sample.size;
+  const auto *bytes = t.media.at(t.sample.offset, t.sample.size,
+                                 t.playing ? end + t.walk.contiguousAfter(kIoBytes) : end);
+  if (bytes == nullptr) {
+    error = impl_->readFault();
+    return false;
+  }
+  packet.bytes = {bytes, t.sample.size};
+  return true;
+}
+void LibavformatCursor::beginScan(unsigned stream, std::optional<unsigned> other) {
+  keepOnly(stream, other);
+  if (!impl_ || !impl_->movie)
+    return;
+  auto &s = *impl_;
+  s.unfit = true; // until every stream has proved otherwise
+  Fragments found{std::uint64_t(s.extent), {}};
+  std::array<fmp4::Track, fmp4::Walk::kLanes> tracks{};
+  std::uint8_t h264LengthBytes = 0;
+  for (const auto index : {std::optional(stream), other}) {
+    if (!index || (found.lanes.size() == 1 && *index == stream))
+      continue;
+    const auto &entry = *s.format->streams[*index];
+    const auto *track = s.movie->find(std::uint32_t(entry.id));
+    const bool audio = entry.codecpar->codec_type == AVMEDIA_TYPE_AUDIO;
+    // Other sound codecs are judged by the bytes of every packet.
+    if (!track || entry.time_base.num != 1 ||
+        entry.time_base.den != std::int32_t(track->timescale) ||
+        (audio && entry.codecpar->codec_id != AV_CODEC_ID_AAC))
+      return;
+    if (entry.codecpar->codec_id == AV_CODEC_ID_H264) {
+      const auto *avcc = entry.codecpar->extradata;
+      if (entry.codecpar->extradata_size < 7 || avcc[0] != 1)
+        return;
+      h264LengthBytes = std::uint8_t((avcc[4] & 3) + 1);
+    }
+    tracks[found.lanes.size()] = *track;
+    found.lanes.push_back({*index, *track, 0, 0, 0, audio, 0, {}});
+  }
+  std::array<Impl::Tables::First, fmp4::Walk::kLanes> first{};
+  std::size_t missing = found.lanes.size();
+  s.unfit = false; // for read(), which these packets still come from
+  for (unsigned count = 0; missing != 0; ++count) {
+    Packet packet;
+    std::string ignored;
+    if (count == 4096 || read(packet, ignored) != Read::Packet) {
+      s.unfit = true;
+      return;
+    }
+    const auto lane = std::size_t(packet.stream == found.lanes[0].stream ? 0 : 1);
+    const auto &p = *s.packet;
+    if (first[lane].position >= 0)
+      continue;
+    if (p.pos < 0 || p.pts == AV_NOPTS_VALUE || p.dts == AV_NOPTS_VALUE || packet.skipEnd) {
+      s.unfit = true;
+      return;
+    }
+    first[lane] = {p.pts, p.dts, p.duration, p.pos, p.size, packet.skipStart, packet.key};
+    --missing;
+  }
+  s.tables = std::make_unique<Impl::Tables>(
+      s, s.moov.offset + s.moov.size, std::span(tracks).first(found.lanes.size()), &*s.movie,
+      kPacketBytes);
+  s.tables->first = first;
+  s.tables->h264LengthBytes = h264LengthBytes;
+  s.tables->found = std::move(found);
+}
+bool LibavformatCursor::needsLibavformat() const noexcept { return impl_ && impl_->unfit; }
+std::unique_ptr<const LibavformatCursor::Fragments> LibavformatCursor::takeFragments() {
+  if (!impl_ || !impl_->tables || impl_->tables->playing || impl_->unfit)
+    return nullptr;
+  return std::make_unique<const Fragments>(std::move(impl_->tables->found));
+}
+bool LibavformatCursor::open(const std::filesystem::path &path, CancellationToken cancellation,
+                             const Fragments &fragments, unsigned stream, std::string &error) {
+  impl_.reset();
+  const auto lane = std::find_if(fragments.lanes.begin(), fragments.lanes.end(),
+                                 [&](const auto &candidate) { return candidate.stream == stream; });
+  auto opening = std::make_unique<Impl>();
+  auto &s = *opening;
+  s.cancellation = cancellation;
+  s.fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  const auto identity = s.fd < 0 ? std::nullopt : FileIdentity::of(s.fd);
+  if (!identity || lane == fragments.lanes.end() || lane->starts.empty()) {
+    error = "LibavformatLocalFileRequired";
+    return false;
+  }
+  s.identity = *identity;
+  s.extent = std::int64_t(fragments.extent);
+  s.tables = std::make_unique<Impl::Tables>(s, lane->starts.front().offset,
+                                            std::span(&lane->track, 1), nullptr,
+                                            std::max<std::size_t>(lane->largestSample, kIoBytes));
+  s.tables->playing = &*lane;
+  impl_ = std::move(opening);
+  return true;
+}
 const char* LibavformatCursor::formatName() const noexcept {
-  return impl_ && impl_->format->iformat ? impl_->format->iformat->name : "";
+  return impl_ && impl_->format && impl_->format->iformat ? impl_->format->iformat->name : "";
 }
 bool LibavformatCursor::seek(unsigned stream, MediaTime target,
                              std::string &error) {
@@ -472,6 +795,23 @@ bool LibavformatCursor::seek(unsigned stream, MediaTime target,
     return false;
   }
   auto &s = *impl_;
+  if (s.tables && s.tables->playing) {
+    const auto &lane = *s.tables->playing;
+    const auto tick = mediaTimeToTicks(target, lane.track.timescale, 1, TickRounding::Floor);
+    const auto time = tick ? __int128(*tick) - lane.decodeShift : __int128(INT64_MIN);
+    if (stream != lane.stream || time <= INT64_MIN || time > INT64_MAX) {
+      error = "LibavformatSeekTarget";
+      return false;
+    }
+    const auto status = s.tables->walk.seek(
+        lane.starts, std::int64_t(time), lane.presentationShift - lane.decodeShift, s.cancellation);
+    if (status == fmp4::Status::Ok)
+      return true;
+    error = s.cancelled()                            ? "LibavformatCancelled"
+            : status == fmp4::Status::ReadFailed ? s.readFault()
+                                                     : "LibavformatSeekFailed";
+    return false;
+  }
   if (stream >= streamCount() || !target.valid()) {
     error = "LibavformatSeekTarget";
     return false;
@@ -500,11 +840,17 @@ bool LibavformatCursor::seek(unsigned stream, MediaTime target,
   }
   return true;
 }
+void LibavformatCursor::keepOnly(unsigned stream,
+                                 std::optional<unsigned> other) noexcept {
+  for (unsigned i = 0; i < streamCount(); ++i)
+    impl_->format->streams[i]->discard =
+        i == stream || i == other ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+}
 FileIdentity LibavformatCursor::identity() const noexcept {
   return impl_ ? impl_->identity : FileIdentity{};
 }
 unsigned LibavformatCursor::streamCount() const noexcept {
-  return impl_ ? impl_->format->nb_streams : 0;
+  return impl_ && impl_->format ? impl_->format->nb_streams : 0;
 }
 LibavformatCursor::Stream LibavformatCursor::stream(unsigned i) const noexcept {
   if (i >= streamCount())

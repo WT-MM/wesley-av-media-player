@@ -108,8 +108,9 @@ struct SubtitleTrackLoad {
 // Chapters, from the two places MP4/MOV files keep them:
 //   * a QuickTime chapter track -- a text track another track names in its
 //     tref/'chap' box; one sample per chapter (16-bit length, then UTF-8 or
-//     BOM-led UTF-16 text), timed by stts on its own mdhd timescale. Edit
-//     lists are not applied (muxers write the identity edit);
+//     BOM-led UTF-16 text), timed by stts on its own mdhd timescale and
+//     placed on the movie timeline by its edit list. An edit list beyond empty
+//     edits and one trim is not modelled, and the track is passed over;
 //   * Nero's moov/udta/'chpl' box (100 ns starts, 8-bit-length titles).
 // The QuickTime track wins when both are present, because it is what
 // QuickTime and AVFoundation show. A chapter track is never a subtitle track:

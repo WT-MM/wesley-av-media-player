@@ -364,7 +364,7 @@ void checkBitmapContent(const subtitles::BitmapSubtitleContent& content) {
     previous = cue.startNanoseconds;
     std::vector<std::uint32_t> pixels;
     if (subtitles::expandToBgra(cue.image, &pixels)) {
-      CHECK(pixels.size() == cue.image.indices.size());
+      CHECK(pixels.size() == cue.image.indices->size());
     }
   }
 }

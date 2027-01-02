@@ -345,13 +345,6 @@ class NativeTrackedVideoArbiter::MainOutput final
                               : progress;
   }
 
-  // Capability facts are forwarded: the arbiter neither samples, converts nor
-  // draws the surface, so only the wrapped presenter can answer them.
-  [[nodiscard]] NativePresentationCapabilities presentationCapabilities()
-      const noexcept override {
-    return state_->output->presentationCapabilities();
-  }
-
   [[nodiscard]] bool applyPresentationGeometry(
       media::MediaDisplaySize displaySize,
       int quarterTurnDegrees) noexcept override {

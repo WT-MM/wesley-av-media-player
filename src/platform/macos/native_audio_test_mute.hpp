@@ -40,9 +40,8 @@ namespace wam::macos {
 //     the device does; and render() already uses that flag to report a real
 //     all-silent slice, which a mute must not counterfeit.
 //
-// A process-global rather than a constructor argument for the same reason
-// native_layer_presentation_state.hpp is one: the producer (main.cpp, in the Qt
-// layer) and the consumer (NativeAudioOutput, in the macOS backend library)
+// A process-global rather than a constructor argument: the producer (main.cpp,
+// in the Qt layer) and the consumer (NativeAudioOutput, in the macOS backend library)
 // have no dependency edge, and adding one to carry a single bool would be a
 // worse trade than a header-only inline. Header-only with a function-local
 // static gives exactly one instance per binary and no link dependency.

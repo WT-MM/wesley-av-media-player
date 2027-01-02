@@ -7,6 +7,7 @@
 #if defined(WAM_ENABLE_AVCODEC_STAGE)
 #include "media/avcodec/runtime.hpp"
 #endif
+#include "file_work.hpp"
 #include "media_url.hpp"
 #include "mpv_video_item.hpp"
 #include "subtitle_bitmap_provider.hpp"
@@ -16,6 +17,7 @@
 #include "platform/macos/native_embedding_support.hpp"
 #endif
 #if defined(Q_OS_MACOS)
+#include "audio_output.hpp"
 #include "macos_window_chrome.hpp"
 #include "termination_signal.hpp"
 #include "macos_video_service_cleanup.hpp"
@@ -24,7 +26,10 @@
 #include "play_queue_controller.hpp"
 #include "player_controller.hpp"
 #include "queue_thumbnails.hpp"
+#include "job_records.hpp"
+#include "screenshot.hpp"
 #include "state_store.hpp"
+#include "translation/apple_translator.hpp"
 #include "window_manager.hpp"
 
 #include <QByteArrayView>
@@ -33,6 +38,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFileOpenEvent>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
@@ -53,6 +59,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -178,6 +185,11 @@ int verifyRuntime() {
   qInfo().noquote() << "native_hardware_capabilities av1=" << wam::macos::NativeEmbeddingSupport::supportsAv1()
                    << "vp9=" << wam::macos::NativeEmbeddingSupport::supportsVp9();
 #endif
+#ifdef WAM_HAS_TRANSLATION
+  if (const auto problem = wam::appleTranslationProblem(wam::qt::PlayerController::translationLibrary()); !problem.empty())
+    return runtimeVerificationFailure(
+        8, QStringLiteral("WAM runtime verification failed: %1.").arg(QString::fromStdString(problem)));
+#endif
 #ifndef Q_OS_MACOS
   const auto linked_runtime =
       wam::playback::mpv::MpvLinkedRuntimeFactory::create();
@@ -196,12 +208,17 @@ int verifyRuntime() {
   QQmlComponent component(&qml_engine);
   // Import and instantiate the same controls stack as the real shell. A plain
   // QtQuick Item does not load QtQuick.Controls' dynamic QML plugin, so it
-  // cannot detect a rewritten-but-unsigned plugin in a packaged app.
+  // cannot detect a rewritten-but-unsigned plugin in a packaged app. The file
+  // dialog is the one Qt draws where the system has none.
   component.setData(
       QByteArrayLiteral("import QtQuick\n"
                         "import QtQuick.Controls\n"
                         "import QtQuick.Dialogs\n"
-                        "ApplicationWindow { visible: false; Button {} }"),
+                        "import QtQuick.Dialogs.quickimpl as Drawn\n"
+                        "ApplicationWindow {\n"
+                        "  visible: false; Button {}\n"
+                        "  property Component dialog: Component { Drawn.FileDialog {} }\n"
+                        "}"),
       QUrl(QStringLiteral("qrc:/wam-runtime-check.qml")));
   std::unique_ptr<QObject> instance(component.create());
   if (!instance) {
@@ -209,6 +226,16 @@ int verifyRuntime() {
         2, QStringLiteral(
                "WAM runtime verification failed: Qt Quick is unavailable: %1")
                .arg(component.errorString()));
+  }
+  // Compile, without creating, every QML root WindowManager opens: a module
+  // that packaging left out shows here instead of in a window that stays shut.
+  wam::qt::registerWamQtTypes();
+  for (const char *root : {"Main", "PreferencesWindow", "AppMenu"}) {
+    const QQmlComponent window(&qml_engine, QStringLiteral("Wam"),
+                               QString::fromLatin1(root));
+    if (!window.isReady())
+      return runtimeVerificationFailure(
+          2, QStringLiteral("WAM runtime verification failed: %1").arg(window.errorString()));
   }
 
   qInfo() << "WAM runtime verification passed.";
@@ -251,6 +278,10 @@ static int runApplication(int argc, char *argv[]) {
     qputenv("QSG_ATLAS_WIDTH", "512");
   if (!qEnvironmentVariableIsSet("QSG_ATLAS_HEIGHT"))
     qputenv("QSG_ATLAS_HEIGHT", "512");
+  // The surface below has no depth buffer. Qt Quick has to be told, or it
+  // orders opaque items by a depth test that cannot run: a stepper's + and -
+  // were painted under their own buttons.
+  qputenv("QSG_NO_DEPTH_BUFFER", "1");
 
   QSurfaceFormat format;
   format.setRenderableType(QSurfaceFormat::OpenGL);
@@ -306,10 +337,35 @@ static int runApplication(int argc, char *argv[]) {
   if (verify_runtime)
     return verifyRuntime();
 
+#if defined(Q_OS_MACOS)
+  // Fill Qt's font database on a worker while QML loads; the first Text would
+  // otherwise do it on this thread. font() must come first: it builds Qt's
+  // theme fonts here, which Qt's font mutex does not cover (6.11,
+  // QCoreTextFontDatabase::themeFont), and a worker racing us to build them
+  // crashed at exit.
+  static_cast<void>(QGuiApplication::font());
+  // Then the process's first contact with CoreAudio (~55 ms, more under
+  // load), which the first file with sound would otherwise pay for.
+  struct JoinOnExit {
+    std::thread worker;
+    ~JoinOnExit() { worker.join(); }
+  } prewarm{std::thread([] {
+    static_cast<void>(QFontDatabase::families());
+    static_cast<void>(wam::qt::makeSystemAudioDevices()->defaultOutputUid());
+  })};
+#endif
+
   wam::qt::registerWamQtTypes();
   wam::StateStore state_store;
   (void)state_store.load();
   WAM_STARTUP_STAMP(StateStoreLoaded);
+  const auto job_records =
+      wam::StateStore::defaultPath().parent_path() / "jobs";
+  wam::setJobRecordDirectory(job_records);
+  // Off the GUI thread, and on the pool that exit does not wait for: a
+  // leftover may be on a network drive that hangs.
+  wam::qt::fileWorkPool().start(
+      [job_records] { wam::cleanUpAfterCrash(job_records); });
 
   // A player window is a document window: closing the last one leaves the app
   // running with its menu bar, the way every document-based macOS app behaves,
@@ -332,16 +388,10 @@ static int runApplication(int argc, char *argv[]) {
     wam::qt::registerSubtitleBitmapProvider(engine);
     wam::qt::registerQueueThumbnailProvider(engine);
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
-    // On the CALayer presentation route the video is an
-    // AVSampleBufferDisplayLayer sitting *below* Qt's view, so the QML
-    // background must stop painting opaque black over it. The route decision
-    // is process-wide and shared with the session factory
-    // (native_layer_presentation_state.hpp) so the two cannot disagree; it is
-    // therefore an app-level context property, inherited by every window's
-    // own child context.
+    // Native video is an AVSampleBufferDisplayLayer sitting *below* Qt's view,
+    // so the QML background must stop painting opaque black over it.
     engine.rootContext()->setContextProperty(
-        QStringLiteral("layerPresentation"),
-        wam::macos::NativeEmbeddingSupport::layerRouteSelected());
+        QStringLiteral("layerPresentation"), true);
 #else
     engine.rootContext()->setContextProperty(
         QStringLiteral("layerPresentation"), false);
@@ -437,6 +487,7 @@ static int runApplication(int argc, char *argv[]) {
       // graphs retire off-thread and are drained after these owners are gone.
       windows.closeAllWindows();
       windows.flushPersistence();
+      wam::qt::screenshot::finishWrites();
     });
 
     wam::qt::PlayerWindow *first = windows.createWindow();

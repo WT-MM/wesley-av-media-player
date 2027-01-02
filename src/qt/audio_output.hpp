@@ -95,17 +95,17 @@ public:
   [[nodiscard]] QString selectedName() const { return selected_name_; }
   [[nodiscard]] bool selectedMissing() const { return missing_; }
   [[nodiscard]] QString defaultName() const;
-  // What the engines are told: mpv's `audio-device` ("auto" or
-  // "coreaudio/<UID>") and the native output's AudioDeviceID (0: the system
-  // default output unit).
+  // mpv's audio-device and the effective native AudioDeviceID (0 if unknown).
+  // The ID detects a moved default even when mpvDevice() stays "auto".
   [[nodiscard]] QString mpvDevice() const;
   [[nodiscard]] std::uint32_t nativeDevice() const { return native_device_; }
   [[nodiscard]] AudioDeviceSystem *system() const noexcept { return system_.get(); }
 
   // "" chooses System Default. An unknown UID is ignored.
   Q_INVOKABLE void select(const QString &uid);
-  // Re-reads the devices (the system watcher calls it).
-  void refresh();
+  // Lists the devices and follows them from now on. Called once the first file
+  // has loaded, or when the Output Device menu first opens.
+  Q_INVOKABLE void startMonitoring();
 
 signals:
   void changed();
@@ -116,7 +116,8 @@ signals:
   void notice(const QString &text);
 
 private:
-  void settle(bool announce);
+  void refresh();
+  void settle(bool announce, bool learning = false);
 
   std::unique_ptr<AudioDeviceSystem> system_;
   std::vector<AudioOutputDevice> devices_;

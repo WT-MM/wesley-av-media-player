@@ -84,8 +84,13 @@ private actor Engine {
     init(_ session: Session) { self.session = session }
     func query(_ language: String, _ g: UInt64) async throws {
         await resume()
+        // "de" alone resolves to Austrian German, and a language the transcriber
+        // does not have (Russian, Turkish) still resolves to a locale: ask for
+        // the language's own region, and look the answer up.
+        let wanted = Locale(identifier:Locale.Language(identifier:language).maximalIdentifier)
         guard SpeechTranscriber.isAvailable,
-              let resolved = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier:language)) else {
+              let resolved = await SpeechTranscriber.supportedLocale(equivalentTo: wanted),
+              await SpeechTranscriber.supportedLocales.contains(where: { $0.identifier == resolved.identifier }) else {
             session.emit(g,1,flags:0); return
         }
         switch state {

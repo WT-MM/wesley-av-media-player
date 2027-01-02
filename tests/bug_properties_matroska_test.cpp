@@ -996,7 +996,8 @@ void segmentDirectoryMatchesTheWholeDocumentParse() {
 // 400 Blocks each and 4-6 with 166,667 to 1,000,002, flat in the Block
 // count; the bound is 6 per Cluster plus 2. Walking the Blocks instead
 // touches every page of the Clusters, over a hundred per Cluster in the
-// million-Block cases.
+// million-Block cases. Clusters of unknown size, as a live recording has them,
+// can only be walked; there the rule is the verdict alone.
 void openCostDoesNotGrowWithBlocks() {
   forAll("M-21 open reads do not grow with the Blocks in a Cluster", 0xB2100,
          40, [](Random& random, std::ostream& describe) {
@@ -1015,7 +1016,20 @@ void openCostDoesNotGrowWithBlocks() {
              << " reads against " << bare.reader->reads;
     const std::size_t bound =
         bare.reader->reads + 6 * spec.clusterTimestamps.size() + 2;
-    return !refused(bare) && !refused(full) && full.reader->reads <= bound;
+    if (refused(bare) || refused(full) || full.reader->reads > bound) {
+      return false;
+    }
+    if (!huge) return true;
+    Bytes live = full.fixture.bytes;
+    for (const std::uint64_t cluster : full.fixture.clusterEncodedOffsets) {
+      std::byte* size = live.data() + cluster + 4;
+      const int width = std::countl_zero(std::to_integer<std::uint8_t>(*size)) + 1;
+      *size = static_cast<std::byte>((1U << (9 - width)) - 1U);
+      std::fill_n(size + 1, width - 1, std::byte{0xFF});
+    }
+    const PreparedFixture walked = prepareBytes(std::move(live));
+    describe << "; with Clusters of unknown size -> " << walked.outcome.message;
+    return !refused(walked);
   });
 }
 

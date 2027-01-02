@@ -11,6 +11,7 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -300,7 +301,16 @@ struct AssetState {
   MediaSourceLimits limits;
   MpegTsFraming framing{};
   std::shared_ptr<const MediaSourceDescriptor> descriptor;
-  std::vector<MpegTsIndexEntry> index;
+  // The sparse PCR index (see "--- index ---" in prepare). Only its first
+  // probe is taken at prepare; planGeneration extends it, in probe order and
+  // under indexMutex, just far enough to bracket its target (extendIndex).
+  // Reserved to its final capacity up front, so appending never moves the
+  // entries a concurrent planner is reading; existing entries never change.
+  mutable std::mutex indexMutex;
+  mutable std::vector<MpegTsIndexEntry> index;
+  mutable TimestampUnwrapper indexUnwrap;
+  mutable std::size_t indexProbesDone{0};
+  std::size_t indexProbeCount{0};
   std::int64_t originTick{0};
   std::int64_t endTick{0};
   std::uint16_t programNumber{0};
@@ -349,6 +359,13 @@ struct AssetState {
            (localReader == nullptr || localReader->unchanged());
   }
 };
+
+// Takes index probes, in order, until the newest entry's tick exceeds
+// `untilTick` or every probe is done. Requires indexMutex. Returns false with
+// `result` filled on cancellation or the entry cap.
+template <typename Result>
+bool extendIndex(const AssetState& state, std::int64_t untilTick,
+                 CancellationToken cancellation, Result& result) noexcept;
 
 [[nodiscard]] std::optional<MediaTime> rebasedTime(std::int64_t tick,
                                                    std::int64_t origin) noexcept {
@@ -739,7 +756,13 @@ MpegTsPreparedAsset::latmStreamMuxConfig() const noexcept {
   return state.latmConfig ? &*state.latmConfig : nullptr;
 }
 std::span<const MpegTsIndexEntry> MpegTsPreparedAsset::index() const noexcept {
-  return impl_->state->index;
+  // The complete index: whatever planning has not taken yet is taken now.
+  const AssetState& state = *impl_->state;
+  std::scoped_lock lock(state.indexMutex);
+  MpegTsPlanOutcome ignored{};
+  static_cast<void>(extendIndex(state, std::numeric_limits<std::int64_t>::max(),
+                                CancellationToken{}, ignored));
+  return {state.index.data(), state.index.size()};
 }
 std::int64_t MpegTsPreparedAsset::originTick() const noexcept {
   return impl_->state->originTick;
@@ -1574,8 +1597,10 @@ namespace {
 // time elapsed since the first index entry.
 void seedWalkEpoch(StreamWalk& walk, const AssetState& state,
                    std::int64_t startTick) noexcept {
-  const std::int64_t first =
-      state.index.empty() ? startTick : state.index.front().tick;
+  // Prepare publishes only nonempty indices. Another planner may be
+  // extending the vector as this cursor starts.
+  std::scoped_lock lock(state.indexMutex);
+  const std::int64_t first = state.index.front().tick;
   const std::int64_t expected = state.originTick + (startTick - first);
   walk.pts.seedNear(expected);
   walk.dts.seedNear(expected);
@@ -1605,12 +1630,6 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
       result.message = "seek target must be a valid nonnegative time";
       return result;
     }
-    if (state.index.empty()) {
-      result.error = MediaRefusalClass::InvalidTimeline;
-      result.message = "mpeg-ts index is empty";
-      return result;
-    }
-
     const auto scaled =
         mediaTimeToTicks(target, kTimestampHz, 1, TickRounding::Floor);
     if (!scaled) {
@@ -1619,11 +1638,23 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
       return result;
     }
     const std::int64_t targetTick = state.originTick + *scaled;
+    std::span<const MpegTsIndexEntry> entries;
+    {
+      std::scoped_lock lock(state.indexMutex);
+      if (!extendIndex(state, targetTick, cancellation, result)) {
+        return result;
+      }
+      entries = state.index;
+    }
+    if (entries.empty()) {
+      result.error = MediaRefusalClass::InvalidTimeline;
+      result.message = "mpeg-ts index is empty";
+      return result;
+    }
 
     // Binary search: the last index entry at or before the target. The ticks
     // are already unwrapped, so this is a plain integer compare even across a
     // 33-bit rollover boundary.
-    const std::span<const MpegTsIndexEntry> entries(state.index);
     std::size_t low = 0;
     std::size_t high = entries.size();
     while (low < high) {
@@ -2397,6 +2428,58 @@ scanFirstUnits(ReadWindow& window, const MpegTsFraming& framing,
   return false;
 }
 
+template <typename Result>
+bool extendIndex(const AssetState& state, std::int64_t untilTick,
+                 CancellationToken cancellation, Result& result) noexcept {
+  if (state.indexProbesDone >= state.indexProbeCount ||
+      (!state.index.empty() && state.index.back().tick > untilTick)) {
+    return true;
+  }
+  ReadWindow window(*state.reader);
+  const std::uint64_t span = state.readerSize;
+  const std::size_t probes = state.indexProbeCount;
+  while (state.indexProbesDone < probes) {
+    if (cancellation.cancelled()) {
+      result.status = MediaSourceOpenStatus::Cancelled;
+      result.error = MediaRefusalClass::Cancelled;
+      return false;
+    }
+    const std::size_t i = state.indexProbesDone++;
+    const std::uint64_t from = state.framing.firstSyncOffset + (span / probes) * i;
+    std::uint64_t offset = 0;
+    std::uint64_t base = 0;
+    if (!probePcr(window, state.framing, state.pcrPid, from, offset, base)) {
+      continue;
+    }
+    const std::int64_t tick = state.indexUnwrap.extend(base);
+    if (!state.index.empty() && (offset <= state.index.back().packetOffset ||
+                                 tick <= state.index.back().tick)) {
+      continue;  // not strictly increasing: drop rather than corrupt
+    }
+    if (state.index.size() >= kMaximumMpegTsIndexEntries) {
+      result.error = MediaRefusalClass::IndexLimit;
+      result.message = "mpeg-ts index exceeded its hard entry cap";
+      return false;
+    }
+    MpegTsIndexEntry entry{};
+    entry.packetOffset = offset;
+    entry.tick = tick;
+    entry.flags = MpegTsIndexEntry::kFlagFromPcr;
+    state.index.push_back(entry);
+    if (state.index.size() == 1 && tick > state.originTick) {
+      // The first index entry must not sort after the stream origin, or a
+      // seek to zero has nothing to bisect against.
+      MpegTsIndexEntry origin{};
+      origin.packetOffset = state.framing.firstSyncOffset;
+      origin.tick = state.originTick;
+      origin.flags = MpegTsIndexEntry::kFlagFromPcr;
+      state.index.insert(state.index.begin(), origin);
+    }
+    if (tick > untilTick) break;
+  }
+  return true;
+}
+
 // Finds the LAST PCR in the file by probing backwards in bounded windows.
 [[nodiscard]] bool probeLastPcr(ReadWindow& window,
                                 const MpegTsFraming& framing,
@@ -2829,61 +2912,29 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
     // spaced by byte position; each probe is one bounded read that finds the
     // next PCR after that position. The result is monotone in both byte offset
     // and (unwrapped) tick, which is exactly what the bisection needs.
+    //
+    // Only probe 0 is taken here; the rest are taken by the first plans that
+    // need them (extendIndex), in the same order with the same filter, so
+    // every plan sees exactly the entries an eager build would have given it
+    // up to its target -- and the bisection and its backoff never look past
+    // the first entry after the target. Probe 0 is the duration probe above
+    // (same offset, same PID), so "no PCR for the index" cannot newly pass.
     {
-      TimestampUnwrapper indexUnwrap;
       const std::uint64_t span = state->readerSize;
-      const std::size_t probes =
+      state->indexProbeCount =
           static_cast<std::size_t>(std::min<std::uint64_t>(
               kMpegTsIndexProbeCount,
               std::max<std::uint64_t>(1, span / kMpegTsProbeWindowBytes + 1)));
-      state->index.reserve(probes + 1);
-      std::uint64_t previousOffset = 0;
-      std::int64_t previousTick = std::numeric_limits<std::int64_t>::min();
-      for (std::size_t i = 0; i < probes; ++i) {
-        if (cancellation.cancelled()) {
-          result.status = MediaSourceOpenStatus::Cancelled;
-          result.error = MediaRefusalClass::Cancelled;
-          return result;
-        }
-        const std::uint64_t from =
-            state->framing.firstSyncOffset + (span / probes) * i;
-        std::uint64_t offset = 0;
-        std::uint64_t base = 0;
-        if (!probePcr(window, state->framing, state->pcrPid, from, offset,
-                      base)) {
-          continue;
-        }
-        const std::int64_t tick = indexUnwrap.extend(base);
-        if (!state->index.empty() &&
-            (offset <= previousOffset || tick <= previousTick)) {
-          continue;  // not strictly increasing: drop rather than corrupt
-        }
-        if (state->index.size() >= kMaximumMpegTsIndexEntries) {
-          result.error = MediaRefusalClass::IndexLimit;
-          result.message = "mpeg-ts index exceeded its hard entry cap";
-          return result;
-        }
-        MpegTsIndexEntry entry{};
-        entry.packetOffset = offset;
-        entry.tick = tick;
-        entry.flags = MpegTsIndexEntry::kFlagFromPcr;
-        state->index.push_back(entry);
-        previousOffset = offset;
-        previousTick = tick;
+      state->index.reserve(state->indexProbeCount + 1);
+      std::scoped_lock lock(state->indexMutex);
+      if (!extendIndex(*state, std::numeric_limits<std::int64_t>::min(),
+                       cancellation, result)) {
+        return result;
       }
       if (state->index.empty()) {
         result.error = MediaRefusalClass::InvalidTimeline;
         result.message = "no program clock reference found for the index";
         return result;
-      }
-      // The first index entry must not sort after the stream origin, or a seek
-      // to zero has nothing to bisect against.
-      if (state->index.front().tick > state->originTick) {
-        MpegTsIndexEntry entry{};
-        entry.packetOffset = state->framing.firstSyncOffset;
-        entry.tick = state->originTick;
-        entry.flags = MpegTsIndexEntry::kFlagFromPcr;
-        state->index.insert(state->index.begin(), entry);
       }
     }
 

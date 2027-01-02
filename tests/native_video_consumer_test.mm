@@ -28,56 +28,27 @@ using namespace wam;
 using namespace wam::macos;
 
 void testPresentationBackstop() {
-  {
-    Fixture fixture;
-    media::MediaVideoFormat video;
-    video.sampleFormat = media::MediaVideoSampleFormat::Yuv444EightBit;
-    const char* refusal = nativePresentationRefusal(video, fixture.output->presentationCapabilities(), media::MediaCodec::H264);
-    expect(refusal && std::string(refusal) == "SceneGraph444Unsupported",
-           "scene graph refuses hardware 444 without a shader contract");
-  }
-  {
-    Fixture fixture;
-    media::MediaVideoFormat video;
-    const char* refusal = nativePresentationRefusal(video, fixture.output->presentationCapabilities(), media::MediaCodec::ProRes4444);
-    expect(refusal && std::string(refusal) == "SceneGraphProRes4444OpaqueUnsupported",
-           "scene graph refuses opaque packed RGB without a shader contract");
-  }
-  for (const auto format : {media::MediaVideoSampleFormat::Yuv422EightBit,
-                            media::MediaVideoSampleFormat::Yuv422TenBit}) {
-    Fixture fixture;
-    media::MediaVideoFormat video;
-    video.sampleFormat = format;
-    const char* refusal = nativePresentationRefusal(video, fixture.output->presentationCapabilities(), media::MediaCodec::H264);
-    expect(refusal && std::string(refusal) == "SceneGraph422Unsupported",
-           "scene graph refuses both 422 families by name");
-  }
-
-  for (const auto& entry : {std::pair{media::MediaTransferFunction::Pq, "SceneGraphPqUnsupported"},
-                            std::pair{media::MediaTransferFunction::Hlg, "SceneGraphHlgUnsupported"}}) {
-    Fixture fixture;
-    expect(fixture.consumer->armFirstGeneration(7) == NativeVideoConsumerArmProgress::Done,
-           "presentation fixture arms");
-    media::MediaTrackDescriptor track;
-    track.id = 1;
-    track.kind = media::MediaTrackKind::Video;
-    track.codec = media::MediaCodec::Mpeg2Video;
-    track.duration = {10, 1};
-    track.timeBase = {1, 90'000};
-    track.video = media::MediaVideoFormat{};
-    track.video->codedWidth = track.video->displayWidth = 16;
-    track.video->codedHeight = track.video->displayHeight = 16;
-    track.video->bitsPerComponent = 8;
-    track.video->sampleFormat = media::MediaVideoSampleFormat::Yuv420EightBit;
-    track.video->progressive = true;
-    track.video->transferFunction = entry.first;
-    track.video->colorPrimaries = media::MediaColorPrimaries::Bt2020;
-    track.video->matrixCoefficients = media::MediaMatrixCoefficients::Bt2020Ncl;
-    std::string error;
-    expect(fixture.consumer->configure(track, 7, timeline(7, {0, 1}), &error) ==
-               media::NativeMediaConsumeResult::Unsupported && error == entry.second,
-           "consumer refuses HDR on its actual GL output before decoder configuration");
-  }
+  Fixture fixture;
+  expect(fixture.consumer->armFirstGeneration(7) == NativeVideoConsumerArmProgress::Done,
+         "presentation fixture arms");
+  media::MediaTrackDescriptor track;
+  track.id = 1;
+  track.kind = media::MediaTrackKind::Video;
+  track.codec = media::MediaCodec::ProRes4444;
+  track.duration = {10, 1};
+  track.timeBase = {1, 90'000};
+  track.video = media::MediaVideoFormat{};
+  track.video->codedWidth = track.video->displayWidth = 16;
+  track.video->codedHeight = track.video->displayHeight = 16;
+  track.video->progressive = true;
+  track.video->transferFunction = media::MediaTransferFunction::Pq;
+  track.video->colorPrimaries = media::MediaColorPrimaries::Bt2020;
+  track.video->matrixCoefficients = media::MediaMatrixCoefficients::Bt2020Ncl;
+  std::string error;
+  expect(fixture.consumer->configure(track, 7, timeline(7, {0, 1}), &error) ==
+             media::NativeMediaConsumeResult::Unsupported &&
+             error == "ProRes4444OpaqueRgbHdrUnsupported",
+         "consumer names its presentation refusal before decoder configuration");
 }
 
 void testArmContract() {
@@ -506,6 +477,41 @@ void testPausedTargetBeforeFirstPicture() {
              CMTimeCompare(event->timing.presentationTime, kCMTimeZero) == 0 &&
              CMTimeCompare(event->timing.duration, CMTimeMake(2000, 15000)) == 0,
          "the first picture is drawn from the target to its own end");
+}
+
+// A paused target after the last picture: sound that outlives it in a file
+// that states one length for both (Matroska). The picture ends before the
+// target and has no successor to cover it, so it used to be dropped as
+// preroll, and the seek waited for a picture for good.
+void testPausedTargetAfterLastPicture() {
+  Fixture fixture;
+  fixture.clock.snapshot.mediaSeconds = 1.1;
+  fixture.clock.snapshot.exactPausedTarget = {11, 10};
+  expect(fixture.consumer->armFirstGeneration(7) == NativeVideoConsumerArmProgress::Done,
+         "paused tail scheduler arms");
+  expect(NativeVideoConsumerTestAccess::installSchedulerGeneration(*fixture.consumer, timeline(7, {11, 10})),
+         "paused tail scheduler installs");
+  std::vector<std::byte> earlier;
+  std::vector<std::byte> last;
+  expect(NativeVideoConsumerTestAccess::injectDecodedFrame(*fixture.consumer, frame(7, 920, 40, &earlier)),
+         "the picture before the last queues");
+  static_cast<void>(NativeVideoConsumerTestAccess::pumpScheduler(*fixture.consumer));
+  expect(NativeVideoConsumerTestAccess::injectDecodedFrame(*fixture.consumer, frame(7, 960, 40, &last)),
+         "the last picture queues");
+  for (int pass = 0; pass < 3; ++pass)
+    static_cast<void>(NativeVideoConsumerTestAccess::pumpScheduler(*fixture.consumer));
+  expect(fixture.consumer->facts().submittedFrames == 0 && fixture.consumer->facts().discardedPrerollFrames == 1,
+         "the last picture is neither shown nor dropped while another may follow");
+  NativeVideoConsumerTestAccess::finishDecoding(*fixture.consumer);
+  static_cast<void>(NativeVideoConsumerTestAccess::pumpScheduler(*fixture.consumer));
+  expect(fixture.consumer->facts().submittedFrames == 1 && fixture.consumer->facts().discardedPrerollFrames == 1,
+         "the last picture is shown for a target after it");
+  fixture.output->draw();
+  const auto event = fixture.consumer->takeOutputEvent();
+  expect(event && event->kind == NativeTrackedVideoEventKind::FrameDrawn &&
+             CMTimeCompare(event->timing.presentationTime, CMTimeMake(960, 1000)) == 0 &&
+             CMTimeCompare(event->timing.duration, CMTimeMake(180, 1000)) == 0,
+         "from its own time to one picture past the target");
 }
 
 void testDrawAckGatesNextFrame() {
@@ -1066,6 +1072,7 @@ void testDoneOutputMayNotStillClaimAnAdmittedFrame() {
 int main() {
   testRationalPausedBoundary();
   testPausedTargetBeforeFirstPicture();
+  testPausedTargetAfterLastPicture();
   testPresentationBackstop();
   testArmContract();
   testCloseRetiresQuiescingArm();

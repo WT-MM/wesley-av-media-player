@@ -45,6 +45,8 @@ if(APPLE OR WAM_BUILD_APP)
     src/media/codec/mpeg_audio.cpp
     src/media/byte_source.hpp
     src/media/byte_source.cpp
+    src/media/fragmented_mp4.hpp
+    src/media/fragmented_mp4.cpp
     src/media/matroska_ebml.hpp
     src/media/matroska_ebml.cpp
     src/media/matroska_demuxer.hpp
@@ -95,6 +97,10 @@ if(APPLE OR WAM_BUILD_APP)
   target_compile_features(wam_native_core PUBLIC cxx_std_20)
   target_compile_options(wam_native_core PRIVATE
     -Wall -Wextra -Wpedantic)
+  if(APPLE)
+    # /usr/lib/libz: mkvmerge compresses PGS and VobSub tracks with it.
+    target_link_libraries(wam_native_core PUBLIC z)
+  endif()
   if(WAM_ENABLE_AVCODEC_STAGE)
     target_compile_definitions(wam_native_core PUBLIC WAM_ENABLE_AVCODEC_STAGE=1)
   endif()

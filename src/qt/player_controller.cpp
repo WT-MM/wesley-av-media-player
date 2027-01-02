@@ -4,6 +4,9 @@
 #endif
 
 #include "app_settings.hpp"
+#include "caption_languages.hpp"
+#include "caption_model_download.hpp"
+#include "media_url.hpp"
 #include "mpv_video_item.hpp"
 #include "media/native_playback_contract.hpp"
 #include "playback_policy.hpp"
@@ -24,9 +27,11 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QQuickWindow>
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
+#include <QLocale>
 
 #include <algorithm>
 #include <array>
@@ -74,27 +79,8 @@ constexpr double kMinimumMaximumVolume = ScrollGestureModel::kDetentValue;
 // a deliberate flick commits before the user reaches for anything else.
 constexpr int kScrollSettleMs = 200;
 
-
-std::filesystem::path filesystemPath(const QString &path) {
-#ifdef _WIN32
-  return std::filesystem::path(path.toStdWString());
-#else
-  const QByteArray encoded = QFile::encodeName(path);
-  return std::filesystem::path(encoded.constData());
-#endif
-}
-
 QString fromUtf8(const std::string &text) {
   return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
-}
-
-std::optional<std::filesystem::path> localPath(const QUrl &url) {
-  if (!url.isLocalFile())
-    return std::nullopt;
-  const QString path = url.toLocalFile();
-  if (path.isEmpty())
-    return std::nullopt;
-  return filesystemPath(path);
 }
 
 bool pathsReferToSameFile(const std::filesystem::path &left,
@@ -128,6 +114,11 @@ bool pathsReferToSameFile(const std::filesystem::path &left,
 #else
   return canonical_left == canonical_right;
 #endif
+}
+
+// "Spanish captions", for what the captioner wrote.
+QString captionTrackLabel(const std::string &language) {
+  return QString::fromStdString(::wam::captionLanguageName(language) + " captions");
 }
 
 // The name one entry of the Subtitles menu carries. VLC-shaped: what the
@@ -183,6 +174,7 @@ PlayerController::PlayerController(QObject *parent)
   native_ = std::make_unique<NativePlaybackOwner>(
       *this, static_cast<NativeEngineHost &>(*this));
 #endif
+  connect(this, &PlayerController::seekRequested, this, [this] { ++transport_revision_; });
   work_timer_ = new QTimer(this);
   work_timer_->setInterval(100);
   work_timer_->setTimerType(Qt::CoarseTimer);
@@ -207,14 +199,25 @@ PlayerController::PlayerController(QObject *parent)
   connect(subtitles_.get(), &SubtitleSources::cuesChanged, this,
           [this] { updateSubtitleForPosition(); });
   connect(subtitles_.get(), &SubtitleSources::loadFailed, this,
-          [this](const QString &reason) { setLastNotice(reason); });
+          [this](const QString &reason) {
+            if (!replaced_subtitle_)
+              return setLastNotice(reason);
+            // The file just attached is no subtitle file after all: the
+            // choice it replaced comes back.
+            selectSubtitleTrack(*replaced_subtitle_);
+            showError(reason);
+          });
+  connect(subtitles_.get(), &SubtitleSources::loadNotice, this,
+          &PlayerController::setLastNotice);
   // One connection instead of a call at each of the eight sites that move the
   // playhead: every route, every seek and every rate publishes through
   // positionChanged, so this cannot be forgotten by a later change. It costs
   // two comparisons per position update and emits only when the line changes,
   // so it never dirties the scene graph between cue boundaries.
-  connect(this, &PlayerController::positionChanged, this,
-          [this] { updateSubtitleForPosition(); });
+  connect(this, &PlayerController::positionChanged, this, [this] {
+    playhead_->store(position_ - subtitle_delay_, std::memory_order_relaxed);
+    updateSubtitleForPosition();
+  });
   chapters_ = std::make_unique<ChapterList>(this);
   connect(chapters_.get(), &ChapterList::changed, this, [this] {
     emit chaptersChanged();
@@ -230,9 +233,24 @@ PlayerController::PlayerController(QObject *parent)
   for (const auto signal : {&PlayerController::activeAudioTrackChanged,
                             &PlayerController::activeSubtitleTrackChanged,
                             &PlayerController::subtitleDelayChanged,
+                            &PlayerController::abLoopChanged,
                             &PlayerController::volumeChanged,
                             &PlayerController::rateChanged})
     connect(this, signal, this, [this] { noteFileMemoryChange(); });
+  // Another track may speak another language, and a late list may know which.
+  connect(this, &PlayerController::activeAudioTrackChanged, this,
+          &PlayerController::captionLanguageChanged);
+  connect(this, &PlayerController::audioTracksChanged, this,
+          &PlayerController::captionLanguageChanged);
+  for (const auto signal : {&PlayerController::activeSubtitleTrackChanged,
+                            &PlayerController::subtitleTracksChanged,
+                            &PlayerController::captioningChanged})
+    connect(this, signal, this, &PlayerController::translationObstacleChanged);
+  for (const auto signal : {&PlayerController::exportFormatChanged,
+                            &PlayerController::exportStreamCopiesChanged,
+                            &PlayerController::cropChanged,
+                            &PlayerController::videoDisplaySizeChanged})
+    connect(this, signal, this, &PlayerController::exportObstacleChanged);
 }
 
 PlayerController::~PlayerController() {
@@ -268,8 +286,10 @@ bool PlayerController::available() const {
 bool PlayerController::engineReady() const { return mpv_.ready(); }
 
 bool PlayerController::initializePlaybackEngine() {
-  if (engineReady())
+  if (engineReady()) {
+    applyMpvPlaybackSettings();
     return true;
+  }
   if (const QString failure = mpv_.provisionRuntime(); !failure.isEmpty()) {
     setLastError(failure);
     return false;
@@ -287,6 +307,16 @@ bool PlayerController::initializePlaybackEngine() {
   // Restore cached UI settings synchronously before observing properties.
   // This prevents mpv's defaults from briefly overwriting the saved state on
   // the first file open.
+  applyMpvPlaybackSettings();
+  static_cast<void>(mpv_.setPlaybackProperty("audio-device", mpv_audio_device_.toUtf8().constData()));
+  // Text comes through sub-text for WAM's overlay until a bitmap is selected.
+  int engine_subtitles_hidden = 0;
+  mpv_.setCoreProperty("sub-visibility", MPV_FORMAT_FLAG, &engine_subtitles_hidden);
+  mpv_.observeProperties();
+  return true;
+}
+
+void PlayerController::applyMpvPlaybackSettings() {
   double engine_volume = volume_ * 100.0;
   double engine_rate = rate_;
   int engine_muted = muted_ ? 1 : 0;
@@ -296,17 +326,7 @@ bool PlayerController::initializePlaybackEngine() {
   mpv_.setCoreProperty("volume", MPV_FORMAT_DOUBLE, &engine_volume);
   mpv_.setCoreProperty("speed", MPV_FORMAT_DOUBLE, &engine_rate);
   mpv_.setCoreProperty("mute", MPV_FORMAT_FLAG, &engine_muted);
-  static_cast<void>(mpv_.setPlaybackProperty("audio-device", mpv_audio_device_.toUtf8().constData()));
-  // Text comes through sub-text for WAM's overlay. Enable mpv's own
-  // compositor only when a bitmap subtitle track is selected.
-  int engine_subtitles_hidden = 0;
-  mpv_.setCoreProperty("sub-visibility", MPV_FORMAT_FLAG,
-                  &engine_subtitles_hidden);
-  mpv_.setCoreProperty("audio-pitch-correction", MPV_FORMAT_FLAG,
-                  &engine_preserve_pitch);
-
-  mpv_.observeProperties();
-  return true;
+  mpv_.setCoreProperty("audio-pitch-correction", MPV_FORMAT_FLAG, &engine_preserve_pitch);
 }
 
 void PlayerController::setSource(const QUrl &source) {
@@ -320,9 +340,17 @@ void PlayerController::setSource(const QUrl &source) {
 bool PlayerController::open(const QUrl &source) {
   if (source.isEmpty())
     return false;
+  if (!isOpenableMediaUrl(source)) {
+    showError(QStringLiteral(
+        "WAM can only open files and addresses that start with http://, "
+        "https:// or rtsp://."));
+    return false;
+  }
+  pending_dropped_subtitles_.clear();
   // A live scroll sweep belongs to the media being replaced; its settle must
   // not seek the next file to the old target.
   cancelScrollGesture();
+  ++transport_revision_;
   play_intent_ = true;
   if (native_) {
     // Burn pointer/preview completion ownership before the owner drains any
@@ -332,13 +360,17 @@ bool PlayerController::open(const QUrl &source) {
     // Preparing/retiring a previous file can temporarily pause the engine.
     // A user open always carries fresh autoplay intent.
     const auto preferred_audio = beginMemoryRestore(source);
-    session_output_device_ = native_output_device_;
     const bool accepted = native_->open(source, 0.0, false, preferred_audio);
     if (accepted) {
       requested_paused_ = false;
       setLastError({});
       setLastNotice({});
+      const bool switching = audioTrackSwitching();
       setMediaPhase(MediaOpening{source});
+      if (switching) {
+        clearTrackSwitchPicture();
+        emit activeAudioTrackChanged();
+      }
       updateSource(source);
       updateMediaTitle(source.fileName());
     }
@@ -354,6 +386,7 @@ bool PlayerController::open(const QUrl &source) {
   // command reply confirms that the same renderer generation is still live.
   static_cast<void>(beginMemoryRestore(source));
   beginMediaTransaction(source);
+  reattachSubtitlesToMpv();
   mpv_.finishScrubGesture(true);
   updateEof(false);
   resetTimeline();
@@ -364,19 +397,24 @@ void PlayerController::prepareRoutedOpenIntent(const QUrl &source) {
   beginMediaTransaction(source);
   mpv_.finishScrubGesture(true);
   updateEof(false);
-  if (!audio_switch_ || source != source_)
+  if (!audioTrackSwitching() || source != source_)
     resetTimeline();
   mpv_.startNewLineage();
 }
 
 void PlayerController::beginMediaTransaction(const QUrl &source) {
   invalidateNativeSeekIntents();
-  cancelCaptionsForMediaChange(source.isEmpty() ? QUrl()
-                                               : displayUrlForSource(source));
   ++request_serial_;
   if (request_serial_ == 0)
     ++request_serial_;
   requested_source_ = source;
+}
+
+// mpv drops the subtitle files it was given with the last file, also when it
+// loads that file again: they are attached anew, as when it takes over.
+void PlayerController::reattachSubtitlesToMpv() {
+  if (subtitle_list_built_)
+    subtitle_list_built_->native = true;
 }
 
 bool PlayerController::nativeRouteAdmissionAllowed() const noexcept {
@@ -392,8 +430,8 @@ bool PlayerController::beginRoutedFallbackOpen(
     std::uint64_t source_key, bool paused, PlaybackSourceClass source_class) {
   if (!engineReady() || source.isEmpty() || attempt == 0 || serial == 0 ||
       source_key == 0) {
-    setLastError(
-        QStringLiteral("Could not open this file."));
+    setLastError(QStringLiteral(
+        "Could not start playback. Please try again."));
     return false;
   }
 
@@ -404,12 +442,18 @@ bool PlayerController::beginRoutedFallbackOpen(
   }
 
   MpvEngine::RoutedFallbackOpen routed{attempt, serial, source_key, source_class};
-  if (audio_switch_ && source == source_) {
-    routed.initial_position = audio_switch_->position;
-    routed.audio_ordinal = audio_switch_->index;
+  // A loaded source can lose its native output between ordinary progress
+  // ticks. A new open is still Loading and has no position to carry over.
+  if (source == source_ && !loading())
+    routed.initial_position = position_;
+  const auto *opening = std::get_if<MediaOpening>(&media_phase_);
+  if (opening && opening->audio_switch && source == source_) {
+    routed.initial_position = opening->audio_switch->position;
+    routed.audio_ordinal = opening->audio_switch->index;
   } else if (source == source_ && !initial_audio_choice_) {
     routed.audio_ordinal = active_audio_track_;
   }
+  reattachSubtitlesToMpv();
   mpv_.beginRoutedOpen(source, routed);
 
   // Keep router action execution non-reentrant. A pre-existing Ready render
@@ -435,6 +479,7 @@ bool PlayerController::resetRoutedFallbackCoreAfterRelease(
 }
 
 void PlayerController::play() {
+  ++transport_revision_;
   play_intent_ = true;
   if (native_) {
     if (nativeRouteActive()) {
@@ -456,20 +501,22 @@ void PlayerController::play() {
         disposition == NativeEngine::PauseDisposition::NotOwned) {
       requested_paused_ = false;
       if (disposition == NativeEngine::PauseDisposition::NativeHandled &&
-          atEndForReplay(nativeFrameDuration()) && nativeCommit() == nullptr) {
-        // Native Ended retains its graph. Replay is one ordinary exact seek
-        // to zero; CommitReady then restores the retained playing intent.
+          atEndForReplay(nativePictureLeft()) && nativeCommit() == nullptr) {
+        // Native Ended retains its graph. Replay is one ordinary exact seek;
+        // CommitReady then restores the retained playing intent.
         updatePause(false);
-        seekTo(0.0);
+        seekTo(replayPosition());
       }
       return;
     }
   }
+  requested_paused_ = false; // mpv reports it at once; until mpv runs, this stands.
   if (engineReady())
     mpv_.play();
 }
 
 void PlayerController::pause() {
+  ++transport_revision_;
   play_intent_ = false;
   if (native_) {
     if (nativeRouteActive()) {
@@ -490,19 +537,35 @@ void PlayerController::pause() {
       return;
     }
   }
+  requested_paused_ = true;
   if (engineReady())
     mpv_.pause();
 }
 
 bool PlayerController::atEndForReplay(double frame_duration) const noexcept {
+  // A native seek to the end stops where the picture or the sound does,
+  // whichever is first. Paused there, a short rest of the other one is not
+  // something left to play: ordinary files have up to about 0.1 s of it.
+  const double limit = nativeSeekLimit();
+  const double end = paused_ && duration_ - limit <= 0.25 ? limit : duration_;
   return eof_reached_ ||
-         (duration_ > 0.0 &&
-          position_ >= duration_ - std::max(0.05, frame_duration));
+         (duration_ > 0.0 && position_ >= end - std::max(0.05, frame_duration));
 }
 
-void PlayerController::togglePlayPause() { playing() ? pause() : play(); }
+double PlayerController::replayPosition() const noexcept {
+  return loopWrapsAtEnd() ? ab_loop_.a : 0.0;
+}
+
+void PlayerController::togglePlayPause() {
+  // Turns round what was last asked for: what the engine last confirmed lags
+  // by a worker round trip. At rest at the end nothing is asked for, whatever
+  // the last request was, and play starts over.
+  const bool at_rest = (idle_ || eof_reached_) && !loading() && !nativeSeekInFlight();
+  at_rest || nativeIntendedPaused() ? play() : pause();
+}
 
 void PlayerController::stop() {
+  ++transport_revision_;
   cancelScrollGesture();
   mpv_.invalidateScrubGesture();
   invalidateNativeSeekIntents();
@@ -1096,9 +1159,9 @@ void PlayerController::publishNativeMainPosition(double position) {
   // up owning this file, which is exactly when the Subtitles menu can be built
   // from the container instead of from mpv. Guarded so this is one boolean
   // test per drawn frame after the first.
-  if (subtitles_ && !(subtitle_list_built_ &&
-                       subtitle_list_built_->source == source_ &&
-                       subtitle_list_built_->native)) {
+  if (subtitles_ && !reading_subtitles_ &&
+      !(subtitle_list_built_ && subtitle_list_built_->source == source_ &&
+        subtitle_list_built_->native)) {
     refreshSubtitleSources();
   }
   // During a pointer gesture the optimistic target and its exact preview
@@ -1362,16 +1425,16 @@ void PlayerController::stepNativeFrame(bool forward, void *context,
     static_cast<void>(dispatchNativeSeekIntent(*intent, context, submitter));
 }
 
-double PlayerController::nativeFrameDuration() const noexcept {
+double PlayerController::nativePictureLeft() const noexcept {
   const auto *frame = std::get_if<NativeFrame>(&native_frame_);
-  return frame != nullptr ? frame->duration : 0.0;
+  return frame != nullptr ? frame->start + frame->duration - position_ : 0.0;
 }
 
 void PlayerController::publishNativeFrameGeometry(double start_seconds,
                                                   double duration_seconds) {
   if (!std::isfinite(start_seconds) || !std::isfinite(duration_seconds))
     return;
-  if (duration_seconds > 0.0 && !audio_switch_) clearTrackSwitchPicture();
+  if (duration_seconds > 0.0 && !audioTrackSwitching()) clearTrackSwitchPicture();
   if (duration_seconds > 0.0)
     native_frame_ = NativeFrame{std::max(0.0, start_seconds), duration_seconds};
   else
@@ -1397,6 +1460,10 @@ void PlayerController::setVolume(double volume) {
   if (!std::isfinite(volume))
     return;
   setMuted(false);
+  applyVolume(volume);
+}
+
+void PlayerController::applyVolume(double volume) {
   // The configured maximum, never the absolute one: the engine would happily
   // take 4.0, and the whole point of the setting is that this installation
   // has decided it should not.
@@ -1439,6 +1506,8 @@ void PlayerController::bindSettings(const AppSettings &settings) {
   setMaximumVolume(settings.maximumVolume());
   connect(&settings, &AppSettings::preservePitchChanged, this,
           [this] { setPreservePitch(settings_->preservePitch()); });
+  connect(&settings, &AppSettings::captionTranslationChanged, this,
+          &PlayerController::captionLanguageChanged);
   connect(&settings, &AppSettings::maximumVolumeChanged, this,
           [this] { setMaximumVolume(settings_->maximumVolume()); });
   connect(&settings, &AppSettings::scrollGesturesEnabledChanged, this, [this] {
@@ -1675,12 +1744,16 @@ void PlayerController::updateSubtitleForPosition() {
   updateSubtitleBitmapForPosition();
   // Closed captions are read live out of the stream, so the source that
   // lists them can only appear once a caption byte has gone by. It is added
-  // here, on the position tick, the first time the feed reports one.
-  if (caption_feed_ && nativeRouteActive() &&
+  // here, on the position tick, the first time the feed reports one: after the
+  // file's own tracks, whose listing would drop it again.
+  if (caption_feed_ && nativeRouteActive() && !reading_subtitles_ &&
       caption_feed_->sawCaptions() && !subtitles_->hasClosedCaptionsSource()) {
     subtitles_->addClosedCaptionsSource();
     emit subtitleTracksChanged();
   }
+  if (pending_memory_ && pending_memory_->closed_captions)
+    if (const int id = subtitles_->closedCaptionsId(); id != SubtitleSources::kOffId)
+      selectSubtitleTrack(id);
   // On the compatibility route mpv pushes the line through `sub-text`; asking
   // an empty local cue list for it here would immediately blank it again.
   if (!subtitles_->hasCues())
@@ -1693,14 +1766,27 @@ void PlayerController::updateSubtitleForPosition() {
 }
 
 void PlayerController::resetSubtitlesForMediaChange() {
-  caption_live_bridge_.reset();
+  // A running caption job goes on for the file it was started on; if the
+  // player returns to that file, its cues show again.
+  if (translatingSubtitles())
+    caption_service_->cancel(); // Its result would belong to nothing.
+  for (auto *bridge : {&caption_live_bridge_, &translation_bridge_}) {
+    if (caption_job_ && !translatingSubtitles() && *bridge)
+      (*bridge)->selected = false;
+    else
+      bridge->reset();
+  }
+  translations_.clear();
   if (!subtitles_)
     return;
   if (caption_feed_)
     caption_feed_->clear();
   subtitles_->clear();
   subtitle_list_built_.reset();
+  subtitle_read_.cancel();
+  reading_subtitles_ = false;
   sidecars_attached_for_.clear();
+  discovering_sidecars_ = false; // clear() cancelled it.
   publishSubtitleText({});
   emit subtitleTracksChanged();
   emit activeSubtitleTrackChanged();
@@ -1780,9 +1866,10 @@ void PlayerController::buildMpvSubtitleSources() {
   subtitles_->setEmbeddedTracks(std::move(tracks));
 }
 
-void PlayerController::buildNativeSubtitleSources() {
+// Reads the file, so never on the GUI thread: a slow share can take seconds.
+static std::vector<SubtitleSources::Source>
+nativeSubtitleTracks(const std::optional<std::filesystem::path> &local) {
   std::vector<SubtitleSources::Source> tracks;
-  const auto local = localPath(source_);
   if (local) {
     // Header-only: EBML header, Info and Tracks, stopping at the first
     // Cluster. This runs on every native open and must never become the
@@ -1847,14 +1934,16 @@ void PlayerController::buildNativeSubtitleSources() {
       tracks.push_back(std::move(source));
     }
   }
-  subtitles_->setEmbeddedTracks(std::move(tracks));
+  return tracks;
 }
 
 void PlayerController::applySubtitleDefaultPolicy() {
   // VLC's rule, and the container's own: show a subtitle track only when the
   // file asserts one should be shown. Anything else would put burned-in-
   // looking text over every foreign film the moment it opens.
-  const int preferred = subtitles_->containerPreferredId();
+  int preferred = subtitles_->containerPreferredId();
+  if (preferred == SubtitleSources::kOffId && prefer_accessible_captions_)
+    preferred = subtitles_->accessiblePreferredId(QLocale::system().uiLanguages());
   selectSubtitleTrack(preferred);
 }
 
@@ -1867,14 +1956,33 @@ void PlayerController::refreshSubtitleSources() {
   // delay; sub-delay is an mpv option and is otherwise whatever it last was.
   applyMpvSubtitleDelay();
   applyMpvVideoTransform();
+  applyMpvRepeat();
   publishRouteState();
   const bool native = nativeRouteActive();
   // A renderer transition can publish an empty track-list before FILE_LOADED.
   // Leave the previous selection intact until its replacement has an inventory.
   if (!native && mpv_.intProperty("track-list/count").value_or(0) == 0) return;
+  if (!native)
+    return listSubtitleSources(false, false, [this] { buildMpvSubtitleSources(); });
+  if (reading_subtitles_)
+    return;
+  reading_subtitles_ = true;
+  subtitle_read_.start(this, [media = localPath(source_)] { return nativeSubtitleTracks(media); },
+                       [this, selection = subtitle_selection_revision_](auto tracks) {
+    reading_subtitles_ = false;
+    if (!nativeRouteActive())
+      return; // mpv has the file now, and lists its tracks itself
+    listSubtitleSources(true, selection != subtitle_selection_revision_,
+                        [&] { subtitles_->setEmbeddedTracks(std::move(tracks)); });
+    noteFileMemoryChange(); // what changed meanwhile was not recorded
+  });
+}
+
+void PlayerController::listSubtitleSources(bool native, bool chosen,
+                                           const std::function<void()> &build) {
   const bool same_media =
       subtitle_list_built_ && subtitle_list_built_->source == source_;
-  const bool rebuild_only = same_media && subtitle_list_built_->native == native;
+  const bool rebuild_only = same_media ? subtitle_list_built_->native == native : chosen;
 
   // Capture the SELECTION by identity, not by id: a rebuild renumbers the
   // list, so an id held across it names a different track or none at all.
@@ -1884,25 +1992,46 @@ void PlayerController::refreshSubtitleSources() {
   const SubtitleSources::Source previous_source =
       had_selection ? *previous : SubtitleSources::Source{};
 
-  int previousEmbedded = -1;
-  if (same_media && !rebuild_only) {
-    int ordinal = 0;
+  // Another route knows the file's own tracks by other numbers. What points at
+  // one is found again by its place among them; a file, by its path.
+  const auto placeOf = [this](const SubtitleSources::Source &wanted) {
+    int place = 0;
     for (const auto &track : subtitles_->sources()) {
-      if (track.origin != SubtitleSources::Origin::Embedded) {
-        if (!native && !track.filePath.empty())
-          mpv_.attachSubtitleFile(track.filePath, false);
-        continue;
-      }
-      if (track.id == subtitles_->activeId()) previousEmbedded = ordinal;
-      ++ordinal;
+      if (track.origin != SubtitleSources::Origin::Embedded) continue;
+      if (track.matches(wanted)) return place;
+      ++place;
     }
+    return -1;
+  };
+  const auto trackAt = [this](const SubtitleSources::Source &wanted, int place) -> const SubtitleSources::Source * {
+    for (const auto &track : subtitles_->sources())
+      if (track.origin == wanted.origin &&
+          (track.origin == SubtitleSources::Origin::Embedded
+               ? place-- == 0
+               : track.filePath == wanted.filePath && track.generatedKey == wanted.generatedKey))
+        return &track;
+    return nullptr;
+  };
+  // The selection, and what translations were made from.
+  int previous_place = -1;
+  std::vector<std::pair<SubtitleSources::Source *, int>> originals;
+  if (same_media && !rebuild_only) {
+    previous_place = placeOf(previous_source);
+    for (Translation &made : translations_)
+      originals.emplace_back(&made.from, placeOf(made.from));
+    if (caption_job_ && caption_job_->source == source_ && caption_job_->translates)
+      originals.emplace_back(&*caption_job_->translates, placeOf(*caption_job_->translates));
+    for (const auto &track : subtitles_->sources())
+      if (track.origin != SubtitleSources::Origin::Embedded && !native && !track.generatedCues &&
+          QFileInfo(displayPath(track.filePath)).isFile())
+        mpv_.attachSubtitleFile(track.filePath, false);
     subtitles_->discardLoadedCues();
     publishSubtitleText({});
   }
-  if (native)
-    buildNativeSubtitleSources();
-  else
-    buildMpvSubtitleSources();
+  build();
+  for (const auto &[original, place] : originals)
+    if (const auto *track = trackAt(*original, place))
+      *original = *track;
 
   subtitle_list_built_ = SubtitleListStamp{source_, native};
   emit subtitleTracksChanged();
@@ -1918,29 +2047,19 @@ void PlayerController::refreshSubtitleSources() {
       subtitles_->noteSelected(remapped);
       emit activeSubtitleTrackChanged();
     }
-    attachSidecarSubtitles();
+    attachSidecarSubtitles(chosen);
     return;
   }
   if (same_media && !had_selection) {
-    selectSubtitleTrack(SubtitleSources::kOffId);
-  } else if (same_media && previous_source.origin != SubtitleSources::Origin::Embedded) {
-    int id = SubtitleSources::kOffId;
-    for (const auto &track : subtitles_->sources())
-      if (track.origin == previous_source.origin && track.filePath == previous_source.filePath)
-        id = track.id;
-    selectSubtitleTrack(id);
-  } else if (previousEmbedded >= 0) {
-    int ordinal = 0;
-    int id = SubtitleSources::kOffId;
-    for (const auto &track : subtitles_->sources())
-      if (track.origin == SubtitleSources::Origin::Embedded && ordinal++ == previousEmbedded)
-        id = track.id;
-    selectSubtitleTrack(id);
+    applySubtitleTrack(SubtitleSources::kOffId);
+  } else if (same_media) {
+    const auto *track = trackAt(previous_source, previous_place);
+    applySubtitleTrack(track ? track->id : SubtitleSources::kOffId);
   } else {
     applySubtitleDefaultPolicy();
   }
   emit activeSubtitleTrackChanged();
-  attachSidecarSubtitles();
+  attachSidecarSubtitles(chosen);
 }
 
 void PlayerController::refreshEngineChapters() {
@@ -2004,14 +2123,52 @@ int PlayerController::cycleAbLoop() {
   if (!hasMedia())
     return 0;
   const transport::AbLoop next = transport::cycleAbLoop(ab_loop_, position_);
-  const int outcome = next.active() ? 2 : next.hasStart() ? (ab_loop_.hasStart() ? 3 : 1) : 0;
-  if (outcome != 3) {
-    ab_loop_ = next;
-    ab_loop_wraps_ = 0;
-    ab_previous_position_ = position_;
-    emit abLoopChanged();
+  if (next.hasStart() && !next.active() && ab_loop_.hasStart())
+    return 3;
+  return adoptLoop(next);
+}
+
+int PlayerController::adoptLoop(transport::AbLoop next) {
+  ab_loop_ = next;
+  loop_restored_ = false;
+  ab_previous_position_ = position_;
+  applyMpvRepeat();
+  emit abLoopChanged();
+  // Asked for a loop: it plays now, wherever the playhead was.
+  if (next.active() && (position_ < next.a || position_ >= next.b))
+    seekTo(next.a);
+  return next.active() ? 2 : next.hasStart() ? 1 : 0;
+}
+
+int PlayerController::setLoopPoint(bool end, double seconds) {
+  if (!hasMedia())
+    return 0;
+  if (duration_ > 0.0)
+    seconds = std::min(seconds, duration_);
+  const auto next = transport::setLoopPoint(ab_loop_, end, seconds);
+  return next ? adoptLoop(*next) : 3;
+}
+
+int PlayerController::setLoop(double start, double end) {
+  if (!hasMedia())
+    return 0;
+  const auto next = transport::fitLoop(start, end, duration_);
+  return next ? adoptLoop(*next) : 3;
+}
+
+int PlayerController::loopSubtitleLine() {
+  if (!hasMedia() || !subtitles_)
+    return 4;
+  if (const auto line = subtitles_->rangeAt(position_ - subtitle_delay_))
+    return setLoop(line->first + subtitle_delay_, line->second + subtitle_delay_);
+  if (!nativeRouteActive() && engineReady() && !subtitles_->activeIsGenerated()) {
+    // mpv times its own lines, without its sub-delay.
+    const auto start = mpv_.doubleProperty("sub-start");
+    const auto end = mpv_.doubleProperty("sub-end");
+    if (start && end)
+      return setLoop(*start + subtitle_delay_, *end + subtitle_delay_);
   }
-  return outcome;
+  return 4;
 }
 
 void PlayerController::setSubtitleDelay(double seconds) {
@@ -2036,24 +2193,56 @@ void PlayerController::clearAbLoop() {
   if (!ab_loop_.hasStart())
     return;
   ab_loop_ = {};
-  ab_loop_wraps_ = 0;
+  loop_restored_ = false;
+  applyMpvRepeat();
   emit abLoopChanged();
+}
+
+void PlayerController::announceRestoredLoop() {
+  if (!loop_restored_ || position_ >= ab_loop_.b)
+    return;
+  loop_restored_ = false;
+  emit loopRestored();
+}
+
+void PlayerController::setRepeatsFile(bool repeats) {
+  repeats_file_ = repeats;
+  applyMpvRepeat();
+}
+
+// mpv starts the file again in half the time a stop at the end, a seek and a
+// start take. Not while an A-B loop is set: the end may be the loop's. (For
+// the loop itself mpv's ab-loop is no faster than checkAbLoop's seek.)
+void PlayerController::applyMpvRepeat() {
+  if (nativeRouteActive() || !engineReady())
+    return;
+  const char *value = repeats_file_ && !ab_loop_.active() ? "inf" : "no";
+  mpv_.setPropertyAsync("loop-file", MPV_FORMAT_STRING, &value);
 }
 
 void PlayerController::checkAbLoop() {
   const double previous = ab_previous_position_;
   ab_previous_position_ = position_;
   // A drag owns the playhead; the loop resumes once it lets go.
-  if (!ab_loop_.active() || nativeIntendedPaused() || audio_switch_ || mpv_.scrubbing() ||
-      std::holds_alternative<NativeScrubbing>(native_gesture_))
+  // While a file opens, the one it replaces can still publish positions.
+  if (!ab_loop_.active() || loading() || nativeIntendedPaused() || audioTrackSwitching() || mpv_.scrubbing() ||
+      std::holds_alternative<NativeScrubbing>(native_gesture_) || loopEndsWithFile())
     return;
   // About one second of playback per update is the most a position step can
   // be and still be playback rather than a seek (updates come per frame).
   const double maximum_step = std::max(1.0, rate_);
   if (!transport::abLoopShouldWrap(ab_loop_, previous, position_, maximum_step))
     return;
-  ++ab_loop_wraps_;
   seekTo(ab_loop_.a);
+}
+
+bool PlayerController::loopEndsWithFile() const noexcept {
+  return ab_loop_.active() && duration_ > 0.0 && ab_loop_.b >= duration_ - 0.05;
+}
+
+bool PlayerController::loopWrapsAtEnd() const noexcept {
+  return ab_loop_.active() && position_ >= ab_loop_.a &&
+         (position_ < ab_loop_.b || loopEndsWithFile());
 }
 
 int PlayerController::nextChapter() {
@@ -2066,7 +2255,40 @@ int PlayerController::previousChapter() {
       media::chapters::previousChapterIndex(chapters_->starts(), position_));
 }
 
+// Paused, mpv reads a new track's line by itself but may not report it: ask.
+// It can also miss it for good (1 in 5 with a single subtitle track), when it
+// judges the track by its old read-ahead. Only then is it selected again, as
+// that restarts a read. Between two lines there is none: stop after 7 seconds.
+void PlayerController::awaitPausedSubtitle(quint64 selection, bool reading, int look) {
+  QTimer::singleShot(100, this, [this, selection, reading, look]() mutable {
+    if (selection != subtitle_selection_revision_ || !paused_ || loading() || nativeRouteActive() ||
+        !subtitles_)
+      return;
+    const auto *source = subtitles_->find(subtitles_->activeId());
+    if (!source || source->mpvSid <= 0)
+      return;
+    applyObservedSubtitleText(mpv_.stringProperty("sub-text").value_or(QString()));
+    if (!mpv_subtitle_text_.isEmpty() || look == 70)
+      return;
+    if (!reading && (look & (look + 1)) == 0) { // after 0.1, 0.3, 0.7, 1.5, 3.1 and 6.3 s
+      mpv_.selectSubtitleTrack(0);
+      reading = mpv_.selectSubtitleTrack(source->mpvSid);
+    }
+    awaitPausedSubtitle(selection, reading, look + 1);
+  });
+}
+
 void PlayerController::selectSubtitleTrack(int id) {
+  ++subtitle_selection_revision_;
+  if (pending_memory_)
+    pending_memory_->closed_captions = false; // This choice supersedes it.
+  applySubtitleTrack(id);
+}
+
+// Without the marks of a choice: a list rebuilt for another route, or for the
+// same file opened again, puts back the selection it had.
+void PlayerController::applySubtitleTrack(int id) {
+  replaced_subtitle_.reset();
   if (!subtitles_)
     return;
   const SubtitleSources::Source *source = subtitles_->find(id);
@@ -2081,16 +2303,22 @@ void PlayerController::selectSubtitleTrack(int id) {
     subtitles_->cancelNativeLoad();
     publishSubtitleText({});
   } else if (source->generatedCues) {
-    // Both playback routes use the same in-memory generated track.
+    // The generated text overlay now owns presentation, including after PGS.
+    if (engineReady() && !nativeRouteActive())
+      mpv_.selectSubtitleTrack(0);
   } else if (source->mpvSid > 0) {
     // Compatibility route: mpv owns selection and timing; the overlay is fed
-    // by the sub-text observation.
-    mpv_.selectSubtitleTrack(source->mpvSid, source->isBitmap());
-    publishSubtitleText({});
+    // by the sub-text observation. That reports changes only, so the line it
+    // last gave stands until it says otherwise: after a quick Off and back it
+    // has nothing new to say.
+    const bool reading = mpv_.selectSubtitleTrack(source->mpvSid, source->isBitmap());
+    publishSubtitleText(source->isBitmap() ? QString() : mpv_subtitle_text_);
+    if (paused_ && source->origin == SubtitleSources::Origin::Embedded && !source->isBitmap())
+      awaitPausedSubtitle(subtitle_selection_revision_, reading);
   } else {
     // Native route: this process reads the cues, off the playback graph.
     publishSubtitleText({});
-    subtitles_->beginNativeLoad(id);
+    subtitles_->beginNativeLoad(id, position_ - subtitle_delay_);
   }
 
   if (id == SubtitleSources::kOffId && engineReady()) {
@@ -2112,9 +2340,18 @@ bool PlayerController::loadSubtitleFile(const QUrl &file) {
     showError(QStringLiteral("Only local subtitle files can be loaded."));
     return false;
   }
-  return attachSubtitleSource(*path, static_cast<int>(
-                                         SubtitleSources::Origin::External),
-                              {});
+  return loadSubtitlePath(*path, true);
+}
+
+bool PlayerController::loadSubtitlePath(const std::filesystem::path &path, bool select) {
+  if (attachSubtitleSource(path, static_cast<int>(SubtitleSources::Origin::External), {}, select))
+    return true;
+  // The native route has said why, and so has a file that is not an ordinary
+  // one; mpv only declines.
+  if (!nativeRouteActive() && QFileInfo(displayPath(path)).isFile())
+    announce(QStringLiteral("Could not load “%1” as subtitles.").arg(displayPath(path.filename())),
+             QStringLiteral("chooseSubtitle"));
+  return false;
 }
 
 bool PlayerController::openDropped(const QList<QUrl> &files) {
@@ -2148,40 +2385,64 @@ bool PlayerController::openDropped(const QList<QUrl> &files) {
   return attached;
 }
 
-void PlayerController::attachSidecarSubtitles() {
-  if (sidecars_attached_for_ == source_)
+void PlayerController::attachSidecarSubtitles(bool chosen) {
+  // A discovery under way attaches what was dropped meanwhile, too.
+  if (discovering_sidecars_)
+    return;
+  const bool scanned = sidecars_attached_for_ == source_;
+  if (scanned && pending_dropped_subtitles_.empty())
     return;
   // mpv refuses sub-add until its file has loaded; an early list build (a
   // track-list observation) waits for the next one.
-  if (!nativeRouteActive() &&
-      mpv_.intProperty("track-list/count").value_or(0) <= 0)
+  if (loading() || (!nativeRouteActive() &&
+                    mpv_.intProperty("track-list/count").value_or(0) <= 0))
     return;
   sidecars_attached_for_ = source_;
   const auto media = localPath(source_);
   if (!media)
     return;
-  // findSidecars lists the exact-stem files first; only the first of those
-  // is selected, the rest are listed.
-  bool selected = false;
-  for (const std::filesystem::path &sidecar :
-       SubtitleSources::findSidecars(*media)) {
-    const bool select = !selected && SubtitleSources::sameStem(sidecar, *media);
-    selected |= select;
-    static_cast<void>(attachSubtitleSource(
-        sidecar, static_cast<int>(SubtitleSources::Origin::External), {},
-        select));
-  }
-  // Dropped with the media: attached last, so the user's own file is the
-  // selected one.
-  const auto dropped = std::exchange(pending_dropped_subtitles_, {});
-  for (const std::filesystem::path &file : dropped)
-    static_cast<void>(attachSubtitleSource(
-        file, static_cast<int>(SubtitleSources::Origin::External), {}, true));
-  // Every source this file will list is listed now; a dropped file wins.
-  if (dropped.empty())
-    restoreRememberedSubtitle();
-  else if (pending_memory_)
-    pending_memory_->subtitle = false;
+  if (scanned)
+    return attachDroppedSubtitles(true);
+  discovering_sidecars_ = true;
+  subtitles_->discoverSidecars(*media, rememberedSubtitleFile(),
+                               [this, chosen, media = *media, native = nativeRouteActive(),
+                                selection = subtitle_selection_revision_](auto sidecars) {
+    if (loading() || native != nativeRouteActive()) {
+      // Re-opened, or the route changed underneath: look again once the list
+      // is settled, since mpv refuses a file before its own has loaded.
+      discovering_sidecars_ = false;
+      sidecars_attached_for_.clear();
+      if (!loading())
+        refreshSubtitleSources();
+      return;
+    }
+    const bool selectDefault = !chosen && selection == subtitle_selection_revision_;
+    // findSidecars lists the exact-stem files first; only the first of those
+    // is selected, the rest are listed.
+    bool selected = false;
+    for (const auto &sidecar : sidecars) {
+      const bool select = selectDefault && !selected && SubtitleSources::sameStem(sidecar, media);
+      selected |= select;
+      static_cast<void>(attachSubtitleSource(
+          sidecar, static_cast<int>(SubtitleSources::Origin::External), {},
+          select));
+    }
+    // Every source this file will list is listed now, but for the files
+    // dropped with it: they come last, so the user's own file wins.
+    discovering_sidecars_ = false;
+    if (selectDefault && pending_dropped_subtitles_.empty())
+      restoreRememberedSubtitle();
+    else
+      attachDroppedSubtitles(selectDefault);
+  });
+}
+
+void PlayerController::attachDroppedSubtitles(bool select) {
+  for (const auto &file : std::exchange(pending_dropped_subtitles_, {}))
+    static_cast<void>(loadSubtitlePath(file, select));
+  // A choice made while the memory waited to be restored was not recorded.
+  if (pending_memory_ && std::exchange(pending_memory_->subtitle, false))
+    noteFileMemoryChange();
 }
 
 bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
@@ -2199,7 +2460,13 @@ bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
   if (!nativeRouteActive()) {
     // Compatibility route: hand it to mpv, which then reports it in
     // track-list and times it for us. The TrackListCount observation turns
-    // that into a menu entry.
+    // that into a menu entry. mpv opens the file on this thread: a pipe would
+    // block it and a device has no end. (The native reader asks for itself.)
+    if (!QFileInfo(displayPath(path)).isFile()) {
+      showError(QStringLiteral(
+          "That subtitle file is missing or is not an ordinary file."));
+      return false;
+    }
     if (!mpv_.attachSubtitleFile(path, select))
       return false;
     refreshSubtitleSources();
@@ -2220,12 +2487,9 @@ bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
   emit subtitleTracksChanged();
   if (!select)
     return true;
-  QString error;
-  if (!subtitles_->loadFileCues(path, &error)) {
-    showError(error);
-    return false;
-  }
+  const int replaced = subtitles_->activeId();
   selectSubtitleTrack(id);
+  replaced_subtitle_ = replaced;
   return true;
 }
 
@@ -2246,30 +2510,111 @@ void PlayerController::setPreservePitch(bool preserve) {
   preserve_pitch_ = preserve;
 }
 
+// Each marker goes exactly where it was put. When it lands on the wrong side
+// of the other one, the other one belongs to the previous selection and
+// returns to its end of the file.
 void PlayerController::setTrimIn(double seconds) {
   if (!std::isfinite(seconds))
     return;
-  double maximum = duration_ > 0.0 ? duration_ : std::max(seconds, trim_out_);
-  if (trim_out_ > 0.0)
-    maximum = std::min(maximum, trim_out_);
-  const double bounded = std::clamp(seconds, 0.0, std::max(0.0, maximum));
-  if (nearlyEqual(trim_in_, bounded))
-    return;
-  trim_in_ = bounded;
-  emit trimInChanged();
+  const double bounded =
+      std::clamp(seconds, 0.0, duration_ > 0.0 ? duration_ : std::max(0.0, seconds));
+  const bool passes_out = trim_out_ > 0.0 && bounded >= trim_out_;
+  if (!nearlyEqual(trim_in_, bounded)) {
+    trim_in_ = bounded;
+    emit trimInChanged();
+  }
+  if (passes_out && !nearlyEqual(trim_out_, duration_)) {
+    trim_out_ = duration_;
+    emit trimOutChanged();
+  }
 }
 
 void PlayerController::setTrimOut(double seconds) {
   if (!std::isfinite(seconds))
     return;
-  const double maximum =
-      duration_ > 0.0 ? duration_ : std::max(seconds, trim_in_);
   const double bounded =
-      std::clamp(seconds, trim_in_, std::max(trim_in_, maximum));
-  if (nearlyEqual(trim_out_, bounded))
-    return;
-  trim_out_ = bounded;
-  emit trimOutChanged();
+      std::clamp(seconds, 0.0, duration_ > 0.0 ? duration_ : std::max(0.0, seconds));
+  if (!nearlyEqual(trim_out_, bounded)) {
+    trim_out_ = bounded;
+    emit trimOutChanged();
+  }
+  if (bounded <= trim_in_ && !nearlyEqual(trim_in_, 0.0)) {
+    trim_in_ = 0.0;
+    emit trimInChanged();
+  }
+}
+
+// Out at 0 means "to the end" only while the length is unknown.
+bool PlayerController::refuseUnexportable() {
+  const bool selected =
+      trim_out_ > trim_in_ + 0.001 || (trim_out_ <= 0.0 && duration_ <= 0.0);
+  const QString reason =
+      selected ? exportObstacle()
+               : QStringLiteral("The selection is empty: In and Out are at the same "
+                                "place. Move one of them, then export again.");
+  if (reason.isEmpty())
+    return false;
+  showError(reason);
+  return true;
+}
+
+::wam::EditOptions PlayerController::exportEdits() const {
+  ::wam::EditOptions edits;
+  // Export retiming is its own decision: Quick Edit owns an explicit export
+  // speed that starts at 1x, and the live viewing rate (rate_) never reaches
+  // this path, so reviewing a clip at 2x does not ship a 2x cut.
+  edits.speed = export_speed_;
+  edits.preserve_pitch = export_preserve_pitch_;
+  edits.format = export_format_;
+  edits.crop = crop_;
+  edits.rotation = video_rotation_;
+  edits.flip_horizontal = video_flip_h_;
+  edits.flip_vertical = video_flip_v_;
+  edits.in_seconds = trim_in_;
+  edits.out_seconds = trim_out_;
+  // The list is in file order, like FFmpeg's. In a transport stream with
+  // several programs it holds only the playing one's tracks, so a later
+  // program would need mapping by stream id instead.
+  edits.audio_track = std::max(0, active_audio_track_);
+  return edits;
+}
+
+QString PlayerController::exportObstacle() const {
+  const int limit = ::wam::exportMaximumSide(exportEdits());
+  if (limit == 0)
+    return {};
+  // The encoder counts stored pixels, which an anamorphic picture has fewer
+  // or more of than it shows. The shown size stands in until a player has
+  // stated the stored one.
+  std::int64_t width = 0, height = 0;
+  int turn = video_rotation_;
+  if (nativeRouteActive()) {
+    if (const auto descriptor = native_->mediaDescriptor(); descriptor && descriptor->selectedVideo)
+      for (const auto &track : descriptor->tracks)
+        if (track.id == *descriptor->selectedVideo && track.video) {
+          width = track.video->codedWidth;
+          height = track.video->codedHeight;
+          turn += track.video->rotationDegrees;
+        }
+  } else if (engineReady()) {
+    width = mpv_.intProperty("video-params/w").value_or(0);
+    height = mpv_.intProperty("video-params/h").value_or(0);
+    turn += static_cast<int>(mpv_.intProperty("video-dec-params/rotate").value_or(0));
+  }
+  if (width <= 0 || height <= 0) {
+    width = std::llround(video_display_size_.width());
+    height = std::llround(video_display_size_.height());
+  } else if (turn % 180 != 0) {
+    std::swap(width, height);
+  }
+  // Rounded as wam::cropFilter rounds.
+  width = static_cast<std::int64_t>(static_cast<double>(width) * crop_.width / 2) * 2;
+  height = static_cast<std::int64_t>(static_cast<double>(height) * crop_.height / 2) * 2;
+  if (std::max(width, height) <= limit)
+    return {};
+  return QStringLiteral("This picture is %1 × %2, and the H.264 encoder takes at most %3 "
+                        "pixels a side. Choose MP4 · HEVC, or crop the picture smaller.")
+      .arg(width).arg(height).arg(limit);
 }
 
 void PlayerController::setExportSpeed(double speed) {
@@ -2304,11 +2649,7 @@ int PlayerController::exportFormat() const {
 bool PlayerController::exportStreamCopies() const {
   // Asked of the same predicate the export itself will use, with the same
   // inputs, so the sheet can never promise a copy the encoder then declines.
-  ::wam::EditOptions probe;
-  probe.format = export_format_;
-  probe.speed = export_speed_;
-  probe.crop = crop_;
-  return ::wam::exportUsesStreamCopy(probe);
+  return ::wam::exportUsesStreamCopy(exportEdits());
 }
 
 void PlayerController::setExportFormat(int format) {
@@ -2369,15 +2710,17 @@ void PlayerController::exportSelection() {
         "Wait for caption generation to finish before exporting."));
     return;
   }
-  if (exporting())
+  if (exporting() || refuseUnexportable())
     return;
+  requested_export_ = ExportSubject{source_, exportEdits()};
   emit exportSelectionRequested(trim_in_, trim_out_);
 }
 
 void PlayerController::exportSelectionTo(const QUrl &destination) {
   if (destination.isEmpty())
     return;
-  if (!hasMedia()) {
+  const auto requested = std::exchange(requested_export_, std::nullopt);
+  if (!requested && !hasMedia()) {
     showError(QStringLiteral("Open media before exporting a selection."));
     return;
   }
@@ -2386,10 +2729,11 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
         "Wait for caption generation to finish before exporting."));
     return;
   }
-  if (exporting())
+  if (exporting() || (!requested && refuseUnexportable()))
     return;
 
-  const auto input = localPath(source_);
+  auto [source, options] = requested.value_or(ExportSubject{source_, exportEdits()});
+  const auto input = localPath(source);
   auto output = localPath(destination);
   if (!input) {
     showError(QStringLiteral(
@@ -2403,8 +2747,26 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
   // The preset decides the container, so it decides the extension -- both for
   // an extensionless choice and for one the dialog's own default suffix
   // already supplied.
-  if (output->extension().empty())
-    *output += ::wam::exportFormatExtension(export_format_);
+  const QString suffix =
+      QString::fromLatin1(::wam::exportFormatExtension(options.format));
+  const QString chosen = QString::fromStdString(output->extension().string()).toLower();
+  // An added ending makes a name nobody was asked about replacing.
+  if (chosen.isEmpty()) {
+    *output += suffix.toStdString();
+  } else if (chosen != suffix) {
+    // FFmpeg picks the kind of file by its name, so another preset's name
+    // would silently make another kind of file.
+    for (const auto other : {::wam::ExportFormat::Mp4H264, ::wam::ExportFormat::WebmVp9,
+                             ::wam::ExportFormat::MkvCopy, ::wam::ExportFormat::Gif}) {
+      if (chosen == QLatin1String(::wam::exportFormatExtension(other))) {
+        showError(QStringLiteral("The chosen format is saved as a %1 file, and this name "
+                                 "ends in %2. Choose a name ending in %1.")
+                      .arg(suffix, chosen));
+        return;
+      }
+    }
+  }
+  const auto replaces = chosen.isEmpty() ? std::nullopt : ::wam::lastWritten(*output);
 
   std::error_code path_error;
   if (!std::filesystem::is_regular_file(*input, path_error)) {
@@ -2423,18 +2785,7 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
     return;
   }
 
-  ::wam::EditOptions options;
   options.input = *input;
-  options.in_seconds = trim_in_;
-  options.out_seconds = trim_out_;
-  // Export retiming is its own decision: Quick Edit owns an explicit export
-  // speed that starts at 1x, and the live viewing rate (rate_) never reaches
-  // this path, so reviewing a clip at 2x does not ship a 2x cut.
-  options.speed = export_speed_;
-  options.preserve_pitch = export_preserve_pitch_;
-  options.prefer_hardware_encoder = true;
-  options.format = export_format_;
-  options.crop = crop_;
 
 #ifdef _WIN32
   const auto ffmpeg_search =
@@ -2467,8 +2818,8 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
 
   try {
     export_job_.reset();
-    const bool started = export_job_.start(
-        "Video export", ::wam::buildExportProcess(ffmpeg, options));
+    const bool started =
+        export_job_.startExport("Video export", ffmpeg, options);
     if (!started) {
       ::wam::removeExportStagingFile(staging);
       showError(QStringLiteral("Another video export is already running."));
@@ -2483,7 +2834,7 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
 
   showError({});
   setExportStatus(QStringLiteral("Exporting in the background…"));
-  beginExportJob(*output, std::move(staging));
+  beginExportJob(*output, std::move(staging), replaces);
   startWorkPolling();
 }
 
@@ -2510,13 +2861,81 @@ void PlayerController::generateCaptions() {
     showError(QStringLiteral("Another caption task is already running."));
     return;
   }
+  requested_captions_ = captionSubject();
   emit generateCaptionsRequested();
+}
+
+PlayerController::CaptionSubject PlayerController::captionSubject() const {
+  return {source_, duration_, std::max(active_audio_track_, 0), captionLanguage(), captionTranslation()};
+}
+
+QString PlayerController::captionLanguage() const {
+  if (chosen_caption_language_ && chosen_caption_language_->first == active_audio_track_)
+    return chosen_caption_language_->second;
+  const auto track = static_cast<std::size_t>(std::max(active_audio_track_, 0));
+  return active_audio_track_ >= 0 && track < audio_tracks_.size() ? audio_tracks_[track].language
+                                                                  : QString();
+}
+
+void PlayerController::setCaptionLanguage(const QString &code) {
+  if (captionLanguage() == code)
+    return;
+  chosen_caption_language_ = {active_audio_track_, code};
+  emit captionLanguageChanged();
+}
+
+QVariantList PlayerController::captionLanguages() {
+  QVariantList list{QVariantMap{{QStringLiteral("code"), QString()},
+                                {QStringLiteral("name"), QStringLiteral("Detect Automatically")}}};
+  for (const auto &language : ::wam::kCaptionLanguages)
+    list.append(QVariantMap{{QStringLiteral("code"), QLatin1StringView(language.code)},
+                            {QStringLiteral("name"), QLatin1StringView(language.name)}});
+  return list;
+}
+
+std::shared_ptr<CaptionLiveBridge> PlayerController::addLiveTrack(const QUrl &media) {
+  auto bridge = std::shared_ptr<CaptionLiveBridge>(new CaptionLiveBridge,
+      [](CaptionLiveBridge* p) { p->deleteLater(); });
+  bridge->key = ++generated_tracks_;
+  connect(bridge.get(), &CaptionLiveBridge::available, this,
+      [this, weak=std::weak_ptr<CaptionLiveBridge>(bridge), media] {
+    const auto bridge = weak.lock();
+    if (!bridge) return;
+    if (caption_live_bridge_ != bridge && translation_bridge_ != bridge) return;
+    if (source_ != media) {
+      bridge->queued.store(false);
+      return;
+    }
+    // Never wait on a backend mutex from the UI. Retry on a queued turn if
+    // publication owns it; queued remains set so producers stay coalesced.
+    std::unique_lock lock(bridge->mutex, std::try_to_lock);
+    if (!lock.owns_lock()) { QMetaObject::invokeMethod(bridge.get(), "available", Qt::QueuedConnection); return; }
+    auto snapshot = bridge->latest;
+    bridge->queued.store(false);
+    lock.unlock();
+    if (!snapshot || !subtitles_) return;
+    const int id = subtitles_->updateGenerated(bridge->key, snapshot->path, snapshot->label,
+                                               snapshot->language, snapshot->cues);
+    // A translation follows subtitles that are on; it does not turn them on.
+    if (!bridge->selected && (bridge == caption_live_bridge_ || captions_visible_)) {
+      bridge->selected = true;
+      selectSubtitleTrack(id);
+    }
+    if (!std::exchange(bridge->committed, snapshot->committed) && snapshot->committed)
+      noteFileMemoryChange(); // It has a file to remember now.
+    emit subtitleTracksChanged();
+    updateSubtitleForPosition();
+    if (snapshot->committed && testSeams() != nullptr && testSeams()->captionMetrics)
+      qInfo() << "caption-track: committed";
+  }, Qt::QueuedConnection);
+  return bridge;
 }
 
 void PlayerController::generateCaptionsTo(const QUrl &destination) {
   if (destination.isEmpty())
     return;
-  if (!hasMedia()) {
+  const auto requested = std::exchange(requested_captions_, std::nullopt);
+  if (!requested && !hasMedia()) {
     showError(
         QStringLiteral("Open local media before generating captions."));
     return;
@@ -2531,7 +2950,8 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
     return;
   }
 
-  const auto input = localPath(source_);
+  const auto [media, duration, audio_track, language, translation] = requested.value_or(captionSubject());
+  const auto input = localPath(media);
   const auto output = localPath(destination);
   if (!input) {
     showError(QStringLiteral(
@@ -2546,47 +2966,31 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   ::wam::CaptionRequest request;
   request.input = *input;
   request.output_srt = *output;
+  // By position, as mpv and the native readers list them. A track those
+  // readers skip (one disabled in its file) would shift the later ones.
+  request.audio_track = audio_track;
+  request.duration = duration;
   request.tools = ::wam::findCaptionTools(nullptr);
+  request.tools.better_model = CaptionModelDownload::installedModel();
   request.options.overwrite = true;
   const TestSeams *const seams = testSeams();
   if (seams != nullptr && seams->captionMetrics && seams->captionEngineWhisper)
     request.options.prefer_apple = false;
-  auto bridge = std::shared_ptr<CaptionLiveBridge>(new CaptionLiveBridge,
-      [](CaptionLiveBridge* p) { p->deleteLater(); });
-  caption_live_bridge_ = bridge;
-  const QUrl media = source_;
-  connect(bridge.get(), &CaptionLiveBridge::available, this,
-      [this, weak=std::weak_ptr<CaptionLiveBridge>(bridge), media, path=*output] {
-    const auto bridge = weak.lock();
-    if (!bridge) return;
-    if (caption_live_bridge_ != bridge || source_ != media) return;
-    // Never wait on a backend mutex from the UI. Retry on a queued turn if
-    // publication owns it; queued remains set so producers stay coalesced.
-    std::unique_lock lock(bridge->mutex, std::try_to_lock);
-    if (!lock.owns_lock()) { QMetaObject::invokeMethod(bridge.get(), "available", Qt::QueuedConnection); return; }
-    auto snapshot = bridge->latest;
-    bridge->queued.store(false);
-    lock.unlock();
-    if (!snapshot || !subtitles_) return;
-    const int id = subtitles_->updateGenerated(path, snapshot->cues, snapshot->committed);
-    if (!bridge->selected) {
-      bridge->selected = true;
-      selectSubtitleTrack(id);
-    }
-    bridge->committed = snapshot->committed;
-    emit subtitleTracksChanged();
-    updateSubtitleForPosition();
-    if (snapshot->committed && testSeams() != nullptr && testSeams()->captionMetrics)
-      qInfo() << "caption-track: committed";
-  }, Qt::QueuedConnection);
-  request.live_segments = [bridge](std::vector<::wam::CaptionSegment> segments) {
+  request.options.language = (language.isEmpty() ? QStringLiteral("auto") : language).toStdString();
+  const auto bridge = caption_live_bridge_ = addLiveTrack(media);
+  request.live_segments = [bridge, path = *output](std::vector<::wam::CaptionSegment> segments,
+                                                   const std::string &spoken) {
     auto cues = std::make_shared<std::vector<media::subtitles::Cue>>();
     for (const auto& segment : segments)
       cues->push_back({static_cast<std::int64_t>(segment.start*1e9),
                       static_cast<std::int64_t>(segment.end*1e9), segment.text});
-    bridge->publish(std::make_shared<CaptionLiveBridge::Snapshot>(CaptionLiveBridge::Snapshot{cues,false}));
+    bridge->publish({cues, false, captionTrackLabel(spoken), QString::fromStdString(spoken), path});
   };
-  request.committed = [bridge](const std::filesystem::path& path) {
+  if (!translation.isEmpty()) {
+    request.translate_to = translation.toStdString();
+    bindTranslation(request, media);
+  }
+  request.committed = [bridge](const std::filesystem::path& path, const std::string &spoken) {
     QFile file(QString::fromStdString(path.string()));
     if (!file.open(QIODevice::ReadOnly) || file.size() > 16*1024*1024)
       throw std::runtime_error("Could not read committed captions");
@@ -2594,8 +2998,9 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
     auto parsed = media::subtitles::parseSubRip(std::string_view(bytes.constData(),bytes.size()));
     if (parsed.cues.empty()) throw std::runtime_error("Committed captions contain no cues");
     media::subtitles::finalizeCues(&parsed.cues, false);
-    auto cues = std::make_shared<const std::vector<media::subtitles::Cue>>(std::move(parsed.cues));
-    bridge->publish(std::make_shared<CaptionLiveBridge::Snapshot>(CaptionLiveBridge::Snapshot{cues,true}));
+    bridge->publish({std::make_shared<const std::vector<media::subtitles::Cue>>(parsed.cues), true,
+                     captionTrackLabel(spoken), QString::fromStdString(spoken), path});
+    return std::move(parsed.cues);
   };
 
   if (!caption_service_->start(std::move(request))) {
@@ -2610,21 +3015,23 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
 
   showError({});
   setCaptionStatus(QStringLiteral("Preparing on-device captions…"));
-  beginCaptionJob(*input);
+  beginCaptionJob(*input, media, audio_track);
   startWorkPolling();
 }
 
 void PlayerController::cancelCaptioning() {
   if (!caption_job_)
     return;
-  caption_job_->cancel_reason = QStringLiteral("Caption generation cancelled.");
   caption_service_->cancel();
   setCaptionStatus(QStringLiteral("Cancelling caption generation…"));
 }
 
-void PlayerController::beginExportJob(std::filesystem::path output,
-                                      std::filesystem::path staging) {
-  export_ = ExportJob{std::move(output), std::move(staging)};
+void PlayerController::beginExportJob(
+    std::filesystem::path output, std::filesystem::path staging,
+    std::optional<std::filesystem::file_time_type> replaces) {
+  auto record = std::make_shared<const ::wam::JobRecord>(staging);
+  export_ = ExportJob{std::move(output), std::move(staging), replaces,
+                      std::move(record)};
   emit exportingChanged();
 }
 
@@ -2636,8 +3043,8 @@ void PlayerController::endExportJob() noexcept {
   emit exportingChanged();
 }
 
-void PlayerController::beginCaptionJob(std::filesystem::path input) {
-  caption_job_ = CaptionJob{std::move(input)};
+void PlayerController::beginCaptionJob(std::filesystem::path input, const QUrl &source, int audio_track) {
+  caption_job_ = CaptionJob{std::move(input), source, audio_track};
   emit captioningChanged();
 }
 
@@ -2666,9 +3073,15 @@ void PlayerController::startWorkPolling() {
 }
 
 void PlayerController::pollBackgroundWork() {
+  if (const double done = export_job_.progress();
+      export_ && !export_->cancel_requested && !export_job_.finished() && done >= 0.0)
+    setExportStatus(QStringLiteral("Exporting in the background… (%1%)")
+                        .arg(static_cast<int>(done * 100)));
   if (export_ && export_job_.finished()) {
     const bool succeeded = export_job_.succeeded();
     const int exit_code = export_job_.exitCode();
+    const bool incomplete = export_job_.incomplete();
+    const QString reason = fromUtf8(export_job_.message());
     export_job_.wait();
     export_job_.reset();
     ExportJob job = *export_;
@@ -2677,17 +3090,23 @@ void PlayerController::pollBackgroundWork() {
       setExportStatus(QStringLiteral("Export cancelled."));
     } else if (succeeded) {
       std::string commit_error;
-      if (::wam::commitExportStagingFile(job.staging, job.output,
-                                         &commit_error)) {
+      const auto saved = ::wam::saveStagedFile(
+          job.staging, job.output, incomplete ? std::nullopt : job.replaces,
+          &commit_error);
+      if (!saved.empty()) {
         // Committed: the staging name no longer exists to remove.
         export_->staging.clear();
         endExportJob();
         const QString filename =
-            QFileInfo(displayPath(job.output)).fileName();
-        setExportStatus(filename.isEmpty()
-                            ? QStringLiteral("Export complete.")
-                            : QStringLiteral("Saved %1").arg(filename));
+            QFileInfo(displayPath(saved)).fileName();
+        // Anything the job says about a file it did save goes after the name.
+        setExportStatus((filename.isEmpty()
+                             ? QStringLiteral("Export complete.")
+                             : QStringLiteral("Saved %1").arg(filename)) +
+                        (reason.isEmpty() ? QString() : QStringLiteral(". ") + reason));
         showError({});
+        if (incomplete)
+          setLastNotice(export_status_);
       } else {
         endExportJob();
         setExportStatus(QStringLiteral("Export failed."));
@@ -2705,10 +3124,12 @@ void PlayerController::pollBackgroundWork() {
       endExportJob();
       setExportStatus(QStringLiteral("Export failed."));
       showError(
-          QStringLiteral(
-              "Video export failed (media tool exit code %1). Check that the "
-              "destination is writable and the source contains playable media.")
-              .arg(exit_code));
+          !reason.isEmpty()
+              ? reason
+              : QStringLiteral("Video export failed (media tool exit code %1). "
+                               "Check that the destination is writable and the "
+                               "source contains playable media.")
+                    .arg(exit_code));
     }
   }
 
@@ -2717,48 +3138,89 @@ void PlayerController::pollBackgroundWork() {
     if (!snapshot) return;
     const ::wam::CaptionStatus& status = *snapshot;
     if (status.needsDownloadConsent() && !caption_job_->download_prompted) {
-      caption_job_->download_prompted = true;
 #ifdef Q_OS_MACOS
-      QPointer<PlayerController> controller(this);
-      ::wam::showCaptionDownloadPrompt(status.download_locale, [controller](bool consent) {
-        if (controller) controller->caption_service_->respondToDownload(consent);
-      });
+      // Ask in this window: the active one may be another file's, or another
+      // app's.
+      QQuickWindow *const window = video_item_ ? video_item_->window() : nullptr;
+      if (testSeams() != nullptr) {  // Nobody answers a scripted launch.
+        caption_job_->download_prompted = true;
+        caption_service_->respondToDownload(false);
+      } else if (window != nullptr) {
+        caption_job_->download_prompted = true;
+        QPointer<PlayerController> controller(this);
+        ::wam::showCaptionDownloadPrompt(window->winId(), status.download_locale, [controller](bool consent) {
+          if (controller) controller->caption_service_->respondToDownload(consent);
+        });
+      }
 #else
+      caption_job_->download_prompted = true;
       caption_service_->respondToDownload(false);
 #endif
     }
+    if (status.needsLanguagePack() && !caption_job_->pack_prompted)
+      askForLanguagePack(status.pack_from, status.pack_to);
+    // The player may have moved on to another file since.
+    if (caption_job_->source != source_) {
+      const auto path = localPath(source_);
+      caption_job_->source = source_;
+      caption_job_->current = path && pathsReferToSameFile(caption_job_->input, *path);
+    }
+    const bool current = caption_job_->current;
+    if (const std::pair heard{caption_job_->audio_track, QString::fromStdString(status.language)};
+        current && status.language_detected && detected_caption_language_ != heard) {
+      detected_caption_language_ = heard;
+      emit captionLanguageChanged();
+    }
+    const QString name =
+        QFileInfo(displayPath(caption_job_->input)).fileName();
     const QString message = fromUtf8(status.message);
     if (!message.isEmpty())
-      setCaptionStatus(message);
+      setCaptionStatus(current ? message
+                               : QStringLiteral("%1: %2").arg(name, message));
 
     if (status.finished()) {
-      const CaptionJob job = *caption_job_;
+      const auto translated = std::move(caption_job_->translates);
       endCaptionJob();
-      if (status.succeeded()) {
-        const auto current_input = localPath(source_);
-        if (!current_input || job.input.empty() ||
-            !pathsReferToSameFile(job.input, *current_input)) {
+      if (current)
+        settleTranslation(translated);
+      else
+        translation_bridge_.reset();
+      if (translated) {
+        setCaptionStatus(!status.warning.empty() ? fromUtf8(status.warning)
+                         : status.succeeded() ? QStringLiteral("Subtitles translated.")
+                         : status.cancelled() ? QStringLiteral("Translation cancelled.")
+                                              : QStringLiteral("Translation failed."));
+        if (current && !status.warning.empty())
+          setLastNotice(fromUtf8(status.warning));
+        if (current && !status.succeeded() && !status.cancelled())
+          showError(fromUtf8(status.error));
+      } else if (status.succeeded()) {
+        if (!current) {
           setCaptionStatus(QStringLiteral(
               "Captions saved, but not attached because the media changed."));
+          setLastNotice(QStringLiteral("Saved captions for %1.").arg(name));
         } else {
           setCaptionStatus(QStringLiteral("Captions generated and enabled."));
           showError({});
         }
+        if (!status.warning.empty()) {
+          setCaptionStatus(fromUtf8(status.warning));
+          setLastNotice(fromUtf8(status.warning));
+        }
       } else if (status.cancelled()) {
-        setCaptionStatus(job.cancel_reason.isEmpty()
-                             ? QStringLiteral("Caption generation cancelled.")
-                             : job.cancel_reason);
+        setCaptionStatus(QStringLiteral("Caption generation cancelled."));
       } else {
         const QString error = fromUtf8(status.error);
         setCaptionStatus(QStringLiteral("Caption generation failed."));
-        showError(error.isEmpty()
-                         ? QStringLiteral("Caption generation failed.")
-                         : error);
+        const QString reason =
+            error.isEmpty() ? QStringLiteral("Caption generation failed.") : error;
+        showError(current ? reason
+                          : QStringLiteral("Captions for %1: %2").arg(name, reason));
       }
-      if (!status.succeeded()) {
+      if (!translated && (!current || !status.succeeded()))
         caption_live_bridge_.reset();
-        if (subtitles_ && subtitles_->activeIsGenerated()) selectSubtitleTrack(SubtitleSources::kOffId);
-      }
+      if (!translated && current && !status.succeeded() && subtitles_ && subtitles_->activeIsGenerated())
+        selectSubtitleTrack(SubtitleSources::kOffId);
     }
   }
 
@@ -2768,21 +3230,12 @@ void PlayerController::pollBackgroundWork() {
 }
 
 void PlayerController::requestVideoUpdate() {
-  // On the CALayer presentation route the frame is already on screen: the
-  // AVSampleBufferDisplayLayer sitting below Qt's view was handed the decoded
-  // IOSurface and WindowServer composites it directly. The Qt video item has
-  // nothing to paint, so dirtying the scene here would buy a full scene-graph
-  // render+swap per frame for no pixels -- measured at ~30 render passes per
-  // second, against zero when the item stops updating and the chrome is hidden.
-  //
-  // The route flag is process-wide, but the suppression is NOT: it is only
-  // correct for a window whose own playback the native route owns. WAM is a
-  // multi-window player, so one window can be playing natively on the layer
-  // route while another has fallen back to the compatibility engine and is
-  // painting through the scene graph -- and suppressing that window's updates
-  // because some OTHER window is on the layer route would freeze its video on
-  // its first frame. Both halves of the test are therefore required.
-  if (native_ && native_->presentsOutsideScene())
+  // While this window plays natively its video is an AVSampleBufferDisplayLayer
+  // below Qt's view and the Qt item has nothing to paint, so dirtying the scene
+  // would buy a full render+swap per frame for no pixels (~30 passes a second,
+  // against zero with the chrome hidden). Another window's route says nothing
+  // about this one: it may be painting mpv through the scene.
+  if (native_ && native_->nativeOwnsTransport())
     return;
   if (video_item_)
     video_item_->update();
@@ -2899,6 +3352,7 @@ void PlayerController::applyObservedSubtitleText(const QString &text) {
   // The compatibility route's feed into the shared overlay. mpv reports the
   // line with its own markup already resolved, so nothing here has to
   // re-parse ASS or SRT: that work only exists on the native route.
+  mpv_subtitle_text_ = text;
   if (subtitles_ && subtitles_->activeIsGenerated())
     return;
   const auto *source = subtitles_ ? subtitles_->find(subtitles_->activeId()) : nullptr;
@@ -2948,20 +3402,32 @@ void PlayerController::noteEofEdge(bool was_reached) {
   // paused is not a play-through, until play() or an open says otherwise.
   play_intent_ = false;
   QMetaObject::invokeMethod(
-      this, [this, source = source_] { emit endReached(source); },
+      this, [this, source = source_, revision = transport_revision_] {
+        if (revision != transport_revision_)
+          return;
+        if (loopWrapsAtEnd())
+          play(); // From the loop's start (replayPosition).
+        else
+          emit endReached(source);
+      },
       Qt::QueuedConnection);
 }
 
 void PlayerController::updateLoading(bool loading) {
   // Only the end of an open is reported; the start is open() itself.
-  if (!loading && this->loading()) {
-    setMediaPhase(MediaLoaded{});
+  const auto *opening = std::get_if<MediaOpening>(&media_phase_);
+  if (!loading && opening) {
+    setMediaPhase(MediaLoaded{opening->audio_switch});
     finishNativeAudioSwitch();
     refreshAudioTracks();
+    // A list built while loading (mpv's FILE_LOADED) still waits for its files.
+    if (subtitle_list_built_ && subtitle_list_built_->source == source_ &&
+        subtitle_list_built_->native == nativeRouteActive())
+      attachSidecarSubtitles();
     // An output-device change made while this open (or a track switch's
     // re-open) was in flight was deferred by setAudioOutput: apply it now.
-    if (nativeRouteActive() && session_output_device_ != native_output_device_)
-      setAudioOutput(mpv_audio_device_, native_output_device_);
+    if (nativeRouteActive() && native_->sessionOutput() != native_output_)
+      setAudioOutput(mpv_audio_device_, native_output_.device);
   }
 }
 
@@ -2981,8 +3447,6 @@ bool PlayerController::claimableFor(const QUrl &source) const {
 }
 
 void PlayerController::updateSource(const QUrl &source) {
-  cancelCaptionsForMediaChange(source);
-
   const bool had_media = hasMedia();
   if (source_ == source)
     return;
@@ -2996,7 +3460,11 @@ void PlayerController::updateSource(const QUrl &source) {
   // own list arrives separately (refreshEngineChapters).
   chapters_->reset(source_.isEmpty() ? std::nullopt : localPath(source_));
   resetAudioTracksForMediaChange();
+  chosen_caption_language_.reset();
+  detected_caption_language_ = {};
+  emit captionLanguageChanged();
   clearAbLoop();
+  restoreRememberedLoop();
   setSubtitleDelay(0.0);
   restoreRememberedDelay();
   setAudioDelay(0.0);
@@ -3049,6 +3517,7 @@ void PlayerController::resetTimeline() {
   if (!nearlyEqual(export_speed_, 1.0)) {
     export_speed_ = 1.0;
     emit exportSpeedChanged();
+    emit exportStreamCopiesChanged();
   }
   // Same rule for the crop rectangle, and for the same reason with more
   // force: a rectangle is drawn against one shot's framing and is meaningless
@@ -3066,19 +3535,6 @@ void PlayerController::resetTimeline() {
   }
 }
 
-void PlayerController::cancelCaptionsForMediaChange(const QUrl &incoming) {
-  if (!caption_job_)
-    return;
-  const auto path = localPath(incoming);
-  if (path && !caption_job_->input.empty() &&
-      pathsReferToSameFile(caption_job_->input, *path))
-    return;
-  caption_job_->cancel_reason =
-      QStringLiteral("Caption generation stopped because the media changed.");
-  caption_service_->cancel();
-  setCaptionStatus(QStringLiteral("Stopping caption generation…"));
-}
-
 void PlayerController::setLastError(const QString &error) {
   // A window on its way out has no user left to tell. See beginTeardown().
   if (tearing_down_)
@@ -3093,20 +3549,25 @@ void PlayerController::setLastError(const QString &error) {
 void PlayerController::failOpen(const QString &error) {
   if (tearing_down_)
     return;
+  // Named before the player lets go of it.
+  const auto *opening = std::get_if<MediaOpening>(&media_phase_);
+  const QUrl file = opening ? opening->requested : source_.isEmpty() ? requested_source_ : source_;
+  const QString name = fallbackTitle(file);
   pending_dropped_subtitles_.clear();
   updateSource({});
   updateMediaTitle({});
   resetTimeline();
   updatePause(true);
   updateIdle(true);
-  showError(error);
+  showError(error, name);
 }
 
-void PlayerController::showError(const QString &error) {
+void PlayerController::showError(const QString &error, const QString &unopened_file) {
   if (tearing_down_)
     return;
   if (!error.isEmpty())
     qWarning().noquote() << "WAM:" << error;
+  last_error_file_ = unopened_file;
   if (last_error_ == error) {
     // Error dialogs are action feedback, not merely state reflection. Emit
     // again so retrying an invalid operation never fails silently.
@@ -3118,9 +3579,10 @@ void PlayerController::showError(const QString &error) {
   emit lastErrorChanged();
 }
 
-void PlayerController::setLastNotice(const QString &notice) {
+void PlayerController::announce(const QString &notice, const QString &action) {
   if (!notice.isEmpty())
     qInfo().noquote() << "WAM:" << notice;
+  last_notice_action_ = action;
   if (last_notice_ == notice) {
     // Same treatment as setLastError: a repeated notice (e.g. the same
     // fallback text on a second file) still has to re-trigger the toast, not

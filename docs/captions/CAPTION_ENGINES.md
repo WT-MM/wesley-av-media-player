@@ -9,10 +9,70 @@ an atomic stop without waiting. The Qt controller retires its service off-main.
 ## Selection and consent
 
 The pure `selectCaptionEngine` policy chooses Apple Speech when available and
-ready; otherwise it chooses bundled Whisper. Translation requests use Whisper.
-The default Apple locale is en-US, matching the shipped English model and the
-bake-off; explicit languages resolve with `supportedLocale(equivalentTo:)`.
-`auto` remains Whisper's detection option on fallback, not Apple language detection.
+ready; otherwise it chooses bundled Whisper. English asks for en-US, as the
+bake-off did; any other language for its own region. The locale that
+`supportedLocale(equivalentTo:)` returns is looked up in `supportedLocales`,
+because on macOS 26.3.1 it also answers for Russian, Turkish and Dutch, which
+the transcriber does not have, and turns `de` into Austrian German.
+
+## Languages
+
+`CaptionOptions::language` is a code from `src/caption_languages.hpp`: the one
+chosen in Quick Edit, else the audio track's own tag, else `auto`. For `auto`
+the audio is extracted first and Whisper's `-dl` names the language from a 30
+second WAV of ten short stretches spread over the file, since the opening of a
+film is often music. Only then is an engine chosen, so Apple Speech gets what it
+knows. The language heard is in `CaptionStatus::language` and in the picker.
+
+`ggml-base.bin`, the multilingual base model, knows 99 languages (not Cantonese,
+which it takes as Chinese). An app folder that still has only the older
+`ggml-base.en.bin`, recognised by its vocabulary size, captions English and
+refuses the rest by name.
+
+## Translation
+
+`CaptionRequest::translate_to` translates the captions after they are saved, so
+nothing that goes wrong with a translation costs the captions. It is saved as
+`<name>.<lang>.srt`, never over a file that was there.
+
+- **Text**, through `Translator`: Apple's on-device Translation on macOS 26, for
+  the 21 languages it has. Cues are joined into sentences, translated nearest
+  the playhead first, and divided over the same cues again
+  (`src/translation/cue_translation.cpp`). When the system has the languages but
+  not yet on this Mac, Apple's own question (`prepareTranslation`) is shown;
+  WAM never downloads one itself.
+- **Speech**, through Whisper's `-tr` with the base model: for a language Apple
+  does not translate, a declined language when the target is English, and every
+  other system. Into English only, and only roughly.
+
+With `CaptionRequest::subtitles` the same job translates subtitles that exist
+already (Subtitles > Translate To). Those of a track only mpv plays are read
+with FFmpeg. Nothing is saved.
+
+Translation brings SwiftUI and several private frameworks with it. macOS 26.3
+loads those into every windowed app anyway, for Writing Tools; macOS 13 to 15
+do not, and could do nothing with them. So its Swift half is a library of its
+own, `libwam-translation.dylib`, opened when something is first translated.
+
+## The better model
+
+Quick Edit and Preferences offer `ggml-large-v3-turbo.bin`
+(`src/qt/caption_model_download.cpp`; the model is one entry there). Once it is
+here it writes the captions of every language, instead of Apple Speech too:
+somebody fetched it to have it used. The base model goes on listening for the
+language and translating, which turbo was not trained to do.
+
+| | Bytes | Peak memory | 5 minutes of speech on Metal | Words recognised |
+| --- | --- | --- | --- | --- |
+| `ggml-base.bin` (ships) | 147,951,465 | 0.47 GB | 14 to 16 s | 79 to 100% |
+| `ggml-large-v3-turbo.bin` (offered) | 1,624,555,275 | 2.05 GB | 23 to 25 s | 96 to 100% |
+| `ggml-large-v3-turbo-q5_0.bin` | 574,041,195 | not measured | not measured | not measured |
+
+M3 Max, 2027-01-01, other builds running, whisper.cpp 1.9.2. The last column is
+`caption_language_proof.py` in seven languages: synthetic speech, a check and not
+an accuracy figure. Without a GPU, as on Linux and Windows, turbo takes longer
+than the sound lasts, and the offer says so there. Asked to translate (`-tr`),
+turbo answered Swedish, Russian and Spanish speech in its own language.
 
 Reserve the resolved locale before inspecting readiness. An asset is ready when
 `AssetInventory.status(forModules:) == .installed` **or**
@@ -47,7 +107,8 @@ fragmented reads, CRLF, and an unterminated last line; ignores malformed,
 backward and duplicate ranges; and discards overlong lines (8 KiB). Stderr is
 separately drained for diagnostics and cannot advance the watchdog. Accepted
 segments drive both live captions and the watchdog's caption-time watermark.
-Final output still comes from its staged SRT.
+Final output still comes from its staged SRT. The better model gets four times
+the deadline below.
 
 Metal execution has a 30-second deadline without an advancing caption timestamp.
 Arbitrary diagnostic chatter does not reset it. Timeout sends TERM and then KILL
@@ -95,11 +156,11 @@ rather than waiting for the publisher. Caption status polling also uses a
 try-lock and skips a busy publication. The mailbox and queued notifications are
 bounded even if the UI cannot keep up. A request-scoped bridge and source URL
 reject stale delivery after media changes; destruction disconnects the receiver.
-A selectable **Live Captions** source feeds the existing plain-text QML subtitle
+A selectable source named for its language ("Spanish captions") feeds the existing plain-text QML subtitle
 overlay on both playback routes. Turning captions off or choosing another track
 is respected. After atomic SRT commit, the worker parses that file using the
 existing bounded subtitle parser (65,536 cues / 8 MiB text; input capped at 16 MiB).
-One UI turn replaces the same source's cues and renames it **Generated Captions**,
+One UI turn replaces the same source's cues,
 without clearing the displayed line or adding another source. Committed cues use
 the normal full-track bounds so seeking remains possible; the 512-segment bound
 applies to the running live job. The native video/audio path is uninvolved.
@@ -118,6 +179,16 @@ ownership. Calls require serialized operations; release follows FINISHED and
 must not occur inside a callback. The app and framework link the same adapter.
 
 ## Runnable checks
+
+The real engines in seven languages, detection and translation included, from
+the system voices that are installed (nothing is played or downloaded):
+
+```sh
+tests/caption_language_proof.py --build BUILD_DIR [--better-model FILE]
+```
+
+Synthetic speech is easy to recognise: this shows that the routes work, not how
+accurate they are.
 
 Use an out-of-tree scratch build; no model fetching is needed for unit tests:
 

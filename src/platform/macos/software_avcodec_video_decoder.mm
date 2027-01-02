@@ -316,7 +316,7 @@ VideoDecoderStats SoftwareAvcodecVideoDecoder::stats() const noexcept {
   result.retainedPresentationFrames=s.published.load(std::memory_order_acquire)?1:0;
   result.pendingPresentationFrames=result.retainedPresentationFrames;
   result.submittedFrames=s.submitted; result.deliveredFrames=s.delivered; result.backpressuredSubmissions=s.pressure;
-  result.outputInterop=s.options.outputInterop; result.requestedOutputPixelFormat=s.pixelFormat; result.actualOutputPixelFormat=s.pixelFormat;
+  result.requestedOutputPixelFormat=s.pixelFormat; result.actualOutputPixelFormat=s.pixelFormat;
   return result;
 }
 VideoDecoderMemoryFacts SoftwareAvcodecVideoDecoder::memoryFacts() const noexcept {

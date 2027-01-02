@@ -4,8 +4,7 @@
 // per-session resource is a bounded registry sized from ONE number, wam::macos::kMaximumConcurrentPlayerWindows. The individual
 // registries are covered by their own suites (native_audio_output,
 // native_video_consumer, native_audio_session); what this file pins is the
-// arithmetic that ties them together, and the layer-presentation counter,
-// which is a header-only inline with no suite of its own.
+// arithmetic that ties them together.
 //
 // The point of the runtime checks is that the derived constants are checked in
 // a translation unit that is NOT the one that derives them, so a future edit
@@ -13,7 +12,6 @@
 // static_assert.
 
 #include "platform/macos/native_concurrency_limits.hpp"
-#include "platform/macos/native_layer_presentation_state.hpp"
 #include "platform/macos/native_surface_budget.hpp"
 
 #include "support/expect.hpp"
@@ -38,38 +36,6 @@ void testWindowCap() {
   expect(kMaximumConcurrentPlayerWindows <= 64,
         "the cap must stay far inside the per-process IOSurface client "
         "ceiling");
-}
-
-// ---------------------------------------------------------------------------
-// Layer presentation: the bound is the per-window route-swap overlap times the
-// window cap, and the counter must be able to reach it and come back to zero.
-// ---------------------------------------------------------------------------
-void testLayerPresentationBound() {
-  expect(kLayerPresentationsPerWindow == 2,
-        "a window owns at most its steady-state output plus one route-swap "
-        "overlap");
-  expect(kMaxConcurrentLayerPresentations ==
-            kMaximumConcurrentPlayerWindows * kLayerPresentationsPerWindow,
-        "the layer presentation bound is derived, never independently set");
-  expect(kMaxConcurrentLayerPresentations == 32,
-        "the derived layer presentation bound is 32");
-
-  expect(!nativeLayerPresentationActive(),
-        "the presentation counter starts at zero");
-  for (int index = 0; index < kMaxConcurrentLayerPresentations; ++index) {
-    retainNativeLayerPresentation();
-    expect(nativeLayerPresentationActive(),
-          "any live retain keeps presentation active");
-  }
-  expect(nativeLayerPresentationCounter().load() ==
-            kMaxConcurrentLayerPresentations,
-        "every window's worth of retains fits inside the bound");
-  for (int index = 0; index < kMaxConcurrentLayerPresentations; ++index)
-    releaseNativeLayerPresentation();
-  expect(!nativeLayerPresentationActive(),
-        "a balanced release returns the counter to zero");
-  expect(nativeLayerPresentationCounter().load() == 0,
-        "the counter is exactly zero after balanced release");
 }
 
 // ---------------------------------------------------------------------------
@@ -107,7 +73,6 @@ void testSurfaceBudgetSplit() {
 
 int main() {
   testWindowCap();
-  testLayerPresentationBound();
   testSurfaceBudgetSplit();
   if (failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);

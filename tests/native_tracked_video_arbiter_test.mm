@@ -66,10 +66,6 @@ class FakeTrackedOutput final : public NativeTrackedVideoOutput {
  public:
   wam::media::MediaDisplaySize displaySize;
   int quarterTurn{0};
-  wam::macos::NativePresentationCapabilities presentationCapabilities()
-      const noexcept override {
-    return {.rationalDisplaySize = true, .quarterTurns = true};
-  }
   bool applyPresentationGeometry(wam::media::MediaDisplaySize size,
                                  int quarterTurnDegrees) noexcept override {
     displaySize = size;
@@ -446,10 +442,9 @@ int main() {
     auto arbiter = NativeTrackedVideoArbiter::create(output);
     const wam::media::MediaDisplaySize exact{{615240,307},{1080,1}};
     expect(arbiter && arbiter->mainOutput()->applyPresentationGeometry(exact, 90) &&
-               output->displaySize == exact && output->quarterTurn == 90 &&
-               arbiter->mainOutput()->presentationCapabilities().quarterTurns,
-           "the arbiter forwards capabilities and the exact rational geometry "
-           "to the actual presenter");
+               output->displaySize == exact && output->quarterTurn == 90,
+           "the arbiter forwards the exact rational geometry to the actual "
+           "presenter");
   }
 
 #if defined(WAM_NATIVE_BENCHMARK_TELEMETRY) && WAM_NATIVE_BENCHMARK_TELEMETRY

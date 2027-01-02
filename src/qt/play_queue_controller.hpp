@@ -1,6 +1,7 @@
 #pragma once
 
 #include "play_queue.hpp"
+#include "qt/file_work.hpp"
 
 #include <QList>
 #include <QObject>
@@ -8,7 +9,7 @@
 #include <QUrl>
 
 #include <filesystem>
-#include <functional>
+#include <deque>
 #include <unordered_map>
 #include <memory>
 #include <mutex>
@@ -34,9 +35,12 @@ class PlayerController;
 //
 // At the end of a played-through file (PlayerController::endReached): Repeat
 // One replays it; otherwise the next entry opens in the same window, Repeat
-// All wrapping at the end. A folder queue advances on its own only while the
-// "Play next file in folder automatically" preference is on; an explicit
-// queue (several files dropped) and an explicit Repeat All always advance.
+// All wrapping at the end. A folder queue advances on its own only while
+// Preferences > "When a video ends" says Play Next; an explicit queue
+// (several files dropped) and an explicit Repeat All always advance.
+// That preference also decides the repeat mode until the window's own menu
+// does: Loop is Repeat One, except for an explicit queue of several files,
+// which still plays through. Choosing the preference takes over again.
 // An advanced-to file resumes at its remembered position like any open.
 class PlayQueueController final : public QObject {
   Q_OBJECT
@@ -44,7 +48,8 @@ class PlayQueueController final : public QObject {
   Q_PROPERTY(int count READ count NOTIFY changed)
   Q_PROPERTY(int currentIndex READ currentIndex NOTIFY changed)
   Q_PROPERTY(bool canNext READ canNext NOTIFY changed)
-  Q_PROPERTY(bool canPrevious READ canPrevious NOTIFY changed)
+  // Also true once the playing file is far enough in for Previous to restart it.
+  Q_PROPERTY(bool canPrevious READ canPrevious NOTIFY canPreviousChanged)
   // 0 Off, 1 One, 2 All.
   Q_PROPERTY(int repeatMode READ repeatMode WRITE setRepeatMode NOTIFY changed)
   // Bumped on every change, so a QML binding over titleAt()/pathAt() re-reads
@@ -58,15 +63,14 @@ public:
 
   PlayQueueController(PlayerController &player, const AppSettings &settings,
                       QObject *parent = nullptr);
-  ~PlayQueueController() override;
 
   [[nodiscard]] int count() const { return queue_.size(); }
   [[nodiscard]] int currentIndex() const { return queue_.current(); }
   [[nodiscard]] bool canNext() const { return queue_.nextIndex() >= 0; }
-  [[nodiscard]] bool canPrevious() const { return queue_.previousIndex() >= 0; }
+  [[nodiscard]] bool canPrevious() const { return restartsCurrent() || queue_.previousIndex() >= 0; }
   [[nodiscard]] int repeatMode() const { return static_cast<int>(queue_.repeat()); }
   [[nodiscard]] bool isExplicit() const { return explicit_; }
-  [[nodiscard]] bool scanning() const { return scans_in_flight_ > 0; }
+  [[nodiscard]] bool scanning() const { return sibling_pending_ || !folders_.empty(); }
   [[nodiscard]] const ::wam::PlayQueue &queue() const { return queue_; }
   [[nodiscard]] int revision() const { return revision_; }
 
@@ -109,11 +113,18 @@ public:
 
 signals:
   void changed();
+  void canPreviousChanged();
   // restore() filled the queue; the window shows it.
   void restored();
+  void restoredQueueDismissed();
 
 private:
   void followSource();
+  // After every change: brings the repeat mode and `revision` up to date, then
+  // says so. QML hears `changed` before any C++ connection would.
+  void publish();
+  [[nodiscard]] bool restartsCurrent() const;
+  void refreshCanPrevious();
   void finishEntry(const QUrl &source);
   bool playIndex(int index);
   bool openCurrent();
@@ -122,31 +133,27 @@ private:
                  std::vector<std::string> entries);
   void appendEntries(std::vector<std::string> entries);
   void edited();
-  // Runs `list` on its own detached thread and hands the result to `adopt`
-  // on this object's thread, or drops it if this object is gone by then.
-  void listOffThread(std::function<std::vector<std::string>()> list,
-                     std::function<void(PlayQueueController &, std::vector<std::string>)> adopt);
+  void listNextFolder();
+  void cancelFolderAdds();
 
   PlayerController &player_;
   const AppSettings &settings_;
   ::wam::PlayQueue queue_;
+  // The repeat mode chosen in this window's menu, over the preference's.
+  std::optional<::wam::RepeatMode> chosen_repeat_;
   bool explicit_ = false;
+  bool provisional_ = false;
+  bool could_previous_ = false; // As last announced.
   int revision_ = 0;
   // Subtitle files dropped with the queue's videos, by entry.
   std::unordered_map<std::string, std::vector<std::filesystem::path>> dropped_subtitles_;
-  // Listings run in parallel, one thread each, so a hung volume blocks only
-  // its own listing; scan_generation_ discards every reply but the newest.
-  int scans_in_flight_ = 0;
+  LatestFileRead sibling_read_;
+  LatestFileRead folder_read_;
+  bool sibling_pending_ = false;
+  std::deque<std::filesystem::path> folders_;
   quint64 scan_generation_ = 0;
-  // Listing threads reach this object only through Owner, cleared (under its
-  // lock) by the destructor, so a late listing can never post to a freed
-  // object whatever path the window or the app takes out (chapter_list.hpp
-  // does the same). Nothing depends on aboutToQuit having run.
-  struct Owner {
-    std::mutex mutex;
-    PlayQueueController *object = nullptr;
-  };
-  std::shared_ptr<Owner> owner_;
+  std::optional<quint64> eof_transport_revision_;
+
 };
 
 // wam::siblingMediaFiles with macOS paths in Unicode NFC, sorted and

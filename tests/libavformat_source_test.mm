@@ -166,6 +166,28 @@ int main(int argc, char **argv) {
     }
     EXPECT(cursor.read(packet, error) == LibavformatCursor::Read::Failed);
     EXPECT(error == "LibavformatFileChanged");
+    // A fragmented recording that is still being written plays on: what was
+    // there at the open has not moved. It does not if it is cut.
+    std::filesystem::copy_file(
+        path, temporary, std::filesystem::copy_options::overwrite_existing);
+    LibavformatMediaSource growing;
+    REQUIRE(growing.armOperation(1));
+    REQUIRE(growing.openLocalFile(temporary, options, 1).status == MediaSourceOpenStatus::Ready);
+    {
+      std::ofstream changed(temporary, std::ios::binary | std::ios::app);
+      changed << "the start of another fragment";
+    }
+    for (unsigned i = 0; i < 40; ++i)
+      EXPECT(std::holds_alternative<MediaSample>(growing.readNext(1)));
+    REQUIRE(growing.armOperation(2));
+    EXPECT(growing.seek({2, {1, 1}, MediaSeekMode::Accurate}).accepted);
+    EXPECT(std::holds_alternative<MediaSample>(growing.readNext(2)));
+    std::filesystem::resize_file(temporary, 20'000);
+    MediaSourceReadResult cut = growing.readNext(2);
+    while (std::holds_alternative<MediaSample>(cut)) cut = growing.readNext(2);
+    REQUIRE(std::holds_alternative<MediaSourceFailure>(cut));
+    EXPECT(std::get<MediaSourceFailure>(cut).error == "LibavformatFileChanged");
+    growing.close();
     std::filesystem::copy_file(
         path, temporary, std::filesystem::copy_options::overwrite_existing);
     LibavformatMediaSource identity;
