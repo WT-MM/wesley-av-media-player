@@ -22,6 +22,7 @@ BREAKS = [
     ('a live engine is opened again for a device', 'if (!file.facts.live && (want.device', 'if ((want.device'),
     ('a re-opening starts from the front', '      openSession(here());\n', '      openSession(0);\n'),
     ('a takeover forgets the waiting seek', 'if (now->waiting) moveTo(now->waiting->target);', 'now->waiting.reset();'),
+    ('a takeover does not tell where the engine is', '    now->position = std::max(e.at, 0.0);\n', ''),
     ('a takeover never draws for the drag again', '    now->drawing = 0;\n    if (e.entry', '    if (e.entry'),
     ('a new entry keeps the loop', '    file.loop = {};\n    file.loop_untold = false;\n    file.edit = {};', '    file.edit = {};'),
     ('a new entry turns subtitles on again', 'if (!std::holds_alternative<Off>(file.text)) file.text = Automatic{};', 'file.text = Automatic{};'),

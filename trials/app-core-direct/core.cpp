@@ -402,14 +402,14 @@ void Core::on(const event::Opened& e) {
   if (Live* now = current(e.session)) {
     take();
     now->drawing = 0;
+    now->position = std::max(e.at, 0.0);
+    now->left = 0;
     if (e.entry == file.entry) {  // the other engine took it over
       if (file_->drag) file_->drag->drawn = -1;
       if (now->waiting) moveTo(now->waiting->target);
       return tookAudio(before, e.facts.audio_asked);
     }
     file.entry = e.entry;
-    now->position = e.at;
-    now->left = 0;
     file.ended = false;
     now->waiting.reset();
     file_->drag.reset();
