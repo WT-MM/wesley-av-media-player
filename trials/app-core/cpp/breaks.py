@@ -2,9 +2,11 @@
 """Breaks the C++ core on purpose, one place at a time, and sees who notices.
 
 breaks.py <build folder of run.sh> [<another core>.dylib] [words of a name]
+EXPLORE=<explore> breaks.py <build folder> [words of a name]
 
 Every break has to be noticed by the scenes or the walks. One that is not is
-tried in step with the other core, if there is one, and listed apart.
+tried in step with the other core, if there is one, and listed apart. With
+EXPLORE only that judges, which knows nothing of lists, queues and jobs.
 """
 import concurrent.futures
 import os
@@ -151,6 +153,10 @@ def attempt(item):
         errors = [line for line in built.stderr.splitlines() if 'error' in line]
         return name, 'does not compile', errors[0][-160:] if errors else ''
     who = 'nobody'
+    if explore := os.environ.get('EXPLORE'):
+        said = run('nice', '-n', '10', explore, here / 'core.dylib', timeout=900)
+        shutil.rmtree(here)
+        return name, 'the explorer' if said.returncode else who, said.stdout.strip()[:120]
     for walks, other in [('4000', None), ('60000', None)] + ([('4000', OTHER)] if OTHER else []):
         said = run('nice', '-n', '10', OUT / 'check', here / 'core.dylib', f'walks={walks}', *([f'like={other}'] if other else []), timeout=900)
         if said.returncode != 0:
@@ -170,4 +176,4 @@ with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('JOBS', '3'))) as 
 for answer in answers:
     print('%-52s %-28s %s' % answer)
 count = lambda what: sum(what in who for _, who, _ in answers)
-print(f"{len(answers)} breaks, {count('scenes')} noticed by the harness, {count('step only')} only in step with the other core, {count('nobody')} by nobody, {count('compile')} do not compile, {count('times')} not found")
+print(f"{len(answers)} breaks, {count('scenes')} noticed by the harness, {count('explorer')} by the explorer, {count('step only')} only in step with the other core, {count('nobody')} by nobody, {count('compile')} do not compile, {count('times')} not found")
