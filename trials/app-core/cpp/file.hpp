@@ -58,6 +58,7 @@ struct File {
   Picture picture{};
   std::optional<Facts> facts{};  // none until it opened
   std::uint32_t entry{0};
+  bool stop_after{false};  // its end stops it, whatever comes next (rule 68)
   Motion motion;
   std::optional<Looping> looping{};
   Edit edit{};
@@ -179,6 +180,7 @@ struct File {
     // If it had counted, it was sent back and could not go.
     if (again || !motion.isOn()) { motion.play = Motion::Play::Over; return; }
     if (const auto back = takenBack(motion.last)) return seek(*back, numbers);
+    if (std::exchange(stop_after, false)) { motion.play = Motion::Play::Over; return; }
     if (queue.repeatsEntry(at_end)) return seek(Place(), numbers);
     motion.play = queue.waits(at_end) ? Motion::Play::OverForList : Motion::Play::Over;
     if (queue.goesOn(at_end)) queue.goTo(queue.next(at_end), news);
@@ -266,6 +268,7 @@ struct File {
     fresh.text_delay = text_delay;
     fresh.audio_delay = audio_delay;
     fresh.picture = picture;
+    fresh.stop_after = stop_after;
     if (!motion.isOn()) fresh.motion.play = Motion::Play::Off;
     if (tracks.isOff()) fresh.tracks.choose(std::nullopt);
     *this = std::move(fresh);

@@ -57,6 +57,7 @@ auto WindowCore::commands(File& file, News& news) {
       [&](const event::Step& e) { file.step(e.direction, numbers_); },
       [&](const event::Drag& e) { if (const auto to = Place::from(e.to)) file.motion.dragTo(to->within(file.end()), numbers_); },
       [&](const event::DragEnd& e) { file.dragEnd(e.to, numbers_); },
+      [&](const event::StopAfter& e) { file.stop_after = e.on; },
       [&](const event::GoChapter& e) { file.goChapter(e.index, numbers_, news); },
       [&](const event::NextChapter&) { file.nextChapter(numbers_, news); },
       [&](const event::PreviousChapter&) { file.previousChapter(numbers_, news); },
@@ -394,7 +395,7 @@ void WindowCore::conclude(const std::optional<Record>& before, News& news) {
 Settings WindowCore::wanted(const File& file) const {
   const bool loops = file.looping && file.looping->isWhole();
   return {!file.motion.isOn() || file.motion.isDragged(), volume_, muted_, rate_, prefs_.keep_pitch, file.tracks.audioWish(), device_, shown(file),
-          file.text_delay, file.shownAudioDelay(), file.shownPicture(), queue_.repeatsEntry(prefs_.at_end) && !loops};
+          file.text_delay, file.shownAudioDelay(), file.shownPicture(), queue_.repeatsEntry(prefs_.at_end) && !loops && !file.stop_after};
 }
 
 
@@ -448,6 +449,7 @@ Shown WindowCore::view(const File& file) const {
   shown.entry = file.entry;
   shown.playing = file.motion.isOn();
   shown.ended = file.motion.isOver();
+  shown.stop_after = file.stop_after;
   shown.position = file.here();
   shown.duration = file.end();
   shown.width = width;
