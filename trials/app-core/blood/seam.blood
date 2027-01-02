@@ -18,7 +18,7 @@ fn decode(event: [u8]) -> Event fails { std.Malformed, bind.TooLarge } {
 }
 
 @export("app_core_new") pub fn app_core_new() -> u64 {
-    match std.hot.try_box_new<Core>(Core.new()) { .Ok(h) => h, .Err(_) => 0 }
+    match std.hot.try_box_new_shared<Core>(Core.new()) { .Ok(h) => h, .Err(_) => 0 }
 }
 
 @export("app_core_send") pub fn app_core_send(core: u64, event: [u8], mut into: [u8]) -> i64 {

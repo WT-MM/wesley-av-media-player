@@ -257,7 +257,8 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
     is still that one file, was not put together by hand, and the file is in it.
     [ui_queuefolderreplace]
 46. If the end came first, and only the missing list kept the queue from going on, it
-    goes on when the list arrives, unless a command about playing came in between.
+    goes on when that list arrives, unless a command about playing came in between. Another
+    folder's list (rule 50) is not it.
     [4434dbe6]
 47. The repeat mode is what was chosen in the window. Before that, and again after every
     `AtEndChosen`, it is One if `at_end` is Loop, unless the queue was put together by hand
@@ -387,4 +388,5 @@ In release, measured by `cost` through the seam: an `At` that changes nothing, w
 tracks and a queue of 5,000, at most 200 ns more than an event that does nothing, and no
 allocation more. Any other event without a list at most 5 us. Memory follows the lists;
 nothing grows with time or with the number of events. Speed is not what this is for:
-today's controllers take about 1.4 us for an `At`, 60 times a second at most.
+in today's controllers an `At` costs under 0.5 us more than nothing, 60 times a second
+at most.

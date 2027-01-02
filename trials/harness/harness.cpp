@@ -213,6 +213,23 @@ void* runMeasured(void* argument) {
 
 }  // namespace
 
+static void keepBest(Cost& best, const Cost& cost) {
+  best.instructions = std::min(best.instructions, cost.instructions);
+  best.cycles = std::min(best.cycles, cost.cycles);
+  best.nanoseconds = std::min(best.nanoseconds, cost.nanoseconds);
+  best.stackPeak = std::min(best.stackPeak, cost.stackPeak);
+}
+
+Cost measureHere(int repeats, const std::function<void()>& body) {
+  Cost best;
+  for (int repeat = 0; repeat < repeats; ++repeat) {
+    Run run{&body, {}};
+    runMeasured(&run);
+    if (repeat == 0) best = run.cost; else keepBest(best, run.cost);
+  }
+  return best;
+}
+
 Cost measure(int repeats, const std::function<void()>& body) {
   Cost best;
   void* const stack = ::mmap(nullptr, kStackBytes, PROT_READ | PROT_WRITE,
@@ -241,10 +258,7 @@ Cost measure(int repeats, const std::function<void()>& body) {
       best = run.cost;
       continue;
     }
-    best.instructions = std::min(best.instructions, run.cost.instructions);
-    best.cycles = std::min(best.cycles, run.cost.cycles);
-    best.nanoseconds = std::min(best.nanoseconds, run.cost.nanoseconds);
-    best.stackPeak = std::min(best.stackPeak, run.cost.stackPeak);
+    keepBest(best, run.cost);
   }
   ::munmap(stack, kStackBytes);
   return best;
