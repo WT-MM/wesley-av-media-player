@@ -55,6 +55,8 @@ MPV_EXPORT char* mpv_get_property_string(mpv_handle*, const char*) {
   return nullptr;
 }
 
+MPV_EXPORT std::int64_t mpv_get_time_us(mpv_handle*) { return 0; }
+
 MPV_EXPORT int mpv_initialize(mpv_handle*) { return 0; }
 
 MPV_EXPORT int mpv_observe_property(mpv_handle*, std::uint64_t, const char*,

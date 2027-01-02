@@ -67,6 +67,8 @@ struct MpegTsCompressedSample {
   MediaSampleKind kind{MediaSampleKind::EncodedVideo};
   bool keyFrame{false};
   bool decodableFromCold{false};
+  // A picture that this one may need was lost, and its decoder cannot know.
+  bool referenceMissing{false};
 };
 
 // ---------------------------------------------------------------------------

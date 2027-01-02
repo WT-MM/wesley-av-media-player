@@ -30,6 +30,9 @@ struct Configuration {
   std::uint64_t generation{1}, epoch{1};
   std::uint32_t width{}, height{}, rate{}, channels{};
   unsigned bitDepth{10}, chroma{2};
+  // A packet that the decoder calls invalid is skipped and counted instead of
+  // ending the worker.
+  bool skipsInvalid{};
 };
 class DecodeWorker final {
 public:
@@ -63,6 +66,7 @@ public:
   [[nodiscard]] std::uint64_t compressedBytes() const noexcept;
   [[nodiscard]] std::uint64_t peakCompressedBytes() const noexcept;
   [[nodiscard]] const char* failure() const noexcept;
+  [[nodiscard]] std::uint32_t invalidPackets() const noexcept;
   [[nodiscard]] static std::uint64_t reservedProcessBytes() noexcept;
   [[nodiscard]] static unsigned reservedWorkers() noexcept;
   [[nodiscard]] static unsigned pendingWorkers() noexcept;

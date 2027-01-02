@@ -1,12 +1,14 @@
 // mpv's own layer: beneath Qt's view, right way up, at the window's size, and
-// every mpv_render_* call with the OpenGL context that made the renderer.
+// every mpv_render_* call with the OpenGL context that made the renderer, a
+// picture on screen when it is due and nobody kept waiting for it.
 // The windows are made but never shown. mpv's renderer is a fake that paints
-// the first rows of its target green and the rest red.
+// the first rows of its target green and the rest in one colour.
 #include "fakes/mpv_runtime/injected_mpv_runtime.hpp"
 #include "qt/macos/mpv_surface.hpp"
 #include "qt/player_core_p.hpp"
 #include "support/expect.hpp"
 
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
@@ -16,6 +18,7 @@
 
 #import <AppKit/AppKit.h>
 
+#include <chrono>
 #include <clocale>
 #include <map>
 #include <set>
@@ -31,6 +34,13 @@ struct Renders {
 std::map<mpv_render_context*, Renders> renderers;
 bool foreign_context = false;
 int next_renderer = 0;
+bool waited = false;
+std::int64_t next_due = 0;  // of a picture not drawn yet, 0 without one
+float blue = 0;
+
+std::int64_t fakeTime(mpv_handle*) {
+  return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 mpv_render_context* current(mpv_render_context* renderer) {
   foreign_context |= QOpenGLContext::currentContext() != renderers.at(renderer).made;
@@ -45,8 +55,17 @@ int fakeCreate(mpv_render_context** out, mpv_handle*, mpv_render_param*) {
 void fakeFree(mpv_render_context* renderer) { ++renderers.at(current(renderer)).frees; }
 std::uint64_t fakeUpdate(mpv_render_context* renderer) { current(renderer); return 0; }
 void fakeCallback(mpv_render_context* renderer, mpv_render_update_fn, void*) { current(renderer); }
+int fakeInfo(mpv_render_context* renderer, mpv_render_param parameter) {
+  current(renderer);
+  // In nanoseconds, as mpv has it.
+  *static_cast<mpv_render_frame_info*>(parameter.data) = {next_due != 0 ? std::uint64_t{MPV_RENDER_FRAME_INFO_PRESENT} : 0,
+                                                          next_due * 1000};
+  return 0;
+}
 int fakeRender(mpv_render_context* renderer, mpv_render_param* parameters) {
   Renders& renders = renderers.at(current(renderer));
+  next_due = 0;
+  waited |= parameters[2].type != MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME || *static_cast<const int*>(parameters[2].data) != 0;
   const auto* target = static_cast<const mpv_opengl_fbo*>(parameters[0].data);
   const bool flip = *static_cast<const int*>(parameters[1].data) != 0;
   ++renders.pictures;
@@ -54,7 +73,7 @@ int fakeRender(mpv_render_context* renderer, mpv_render_param* parameters) {
   QOpenGLFunctions* gl = renders.made->functions();
   gl->glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(target->fbo));
   gl->glDisable(GL_SCISSOR_TEST);
-  gl->glClearColor(1, 0, 0, 1);
+  gl->glClearColor(1, 0, blue, 1);
   gl->glClear(GL_COLOR_BUFFER_BIT);
   // mpv puts the top of the picture at row 0 unless it is asked to flip.
   gl->glEnable(GL_SCISSOR_TEST);
@@ -70,8 +89,8 @@ std::shared_ptr<wam::qt::PlayerCore> makeCore() {
   const wam::playback::mpv::MpvApi api{
       &::mpv_abort_async_command, &::mpv_client_api_version, &::mpv_command,
       &::mpv_command_async, &::mpv_create, &::mpv_error_string, &::mpv_free,
-      &::mpv_get_property, &::mpv_get_property_string, &::mpv_initialize,
-      &::mpv_observe_property, &fakeCreate, &fakeFree, &::mpv_render_context_get_info,
+      &::mpv_get_property, &::mpv_get_property_string, &fakeTime, &::mpv_initialize,
+      &::mpv_observe_property, &fakeCreate, &fakeFree, &fakeInfo,
       &fakeRender, &fakeCallback, &fakeUpdate, &::mpv_request_log_messages,
       &::mpv_set_option_string, &::mpv_set_property, &::mpv_set_property_async,
       &::mpv_set_property_string, &::mpv_set_wakeup_callback, &::mpv_terminate_destroy,
@@ -130,6 +149,27 @@ int main(int argc, char** argv) {
     expect(picture.pixelColor(5, 0) == QColor(0, 255, 0) && picture.pixelColor(5, picture.height() - 1) == QColor(255, 0, 0),
            "the top of the picture is at the top");
 
+    // mpv draws ahead of time.
+    const auto newest = [&] { return surface->picture().pixelColor(5, picture.height() - 1).blue(); };
+    const auto drawAhead = [&](float colour, int milliseconds) {
+      blue = colour;
+      next_due = fakeTime(nullptr) + 1000 * milliseconds;
+      surface->draw();
+    };
+    QElapsedTimer clock;
+    clock.start();
+    drawAhead(1, 60);
+    expect(!waited, "mpv is never asked to wait on the GUI thread");
+    expect(newest() == 0, "a picture that is not due yet does not show");
+    while (newest() != 255 && clock.elapsed() < 5000) QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents, 20);
+    expect(newest() == 255 && clock.elapsed() >= 55, "and does once it is due");
+    drawAhead(0, 5000);
+    drawAhead(1, 5000);
+    expect(newest() == 255, "one due further ahead than mpv draws shows at once");
+    drawAhead(0, 60);
+    drawAhead(1, 60);
+    expect(newest() == 0, "the next picture means that the one before is due");
+
     const int before = resizes;
     window.resize(200, 150);
     expect(resizes > before, "a resize asks for a picture in the same layout pass");
@@ -156,7 +196,7 @@ int main(int argc, char** argv) {
     expect(!core->renderContextBusy() && wam::qt::RenderLifecycle::phase(core->renderLifecycleSnapshot()) ==
                                              wam::qt::RenderPhase::Empty,
            "a revoked renderer is released with its surface");
-    expect(siblings(window).count == views, "and the layer leaves the window");
+    expect(host.superview == nil, "and the layer leaves the window");
 
     // And gives it up again.
     core->allowRenderContext();

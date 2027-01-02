@@ -5,6 +5,7 @@
 #include "native_video_limits.hpp"
 #include "software_presentation_pool.hpp"
 
+#include "media/damage.hpp"
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreVideo/CoreVideo.h>
 
@@ -64,6 +65,7 @@ struct SoftwareVp8Decoder::Impl {
   std::uint64_t submittedFrames{0};
   std::uint64_t deliveredFrames{0};
   std::uint64_t droppedFrames{0};
+  media::PictureDamage damage;
   std::uint64_t backpressuredSubmissions{0};
   std::uint64_t surfaceBudgetRejections{0};
   std::uint64_t directSubmissions{0};
@@ -74,6 +76,18 @@ struct SoftwareVp8Decoder::Impl {
 #if defined(WAM_ENABLE_SOFTWARE_VP8)
   vpx_codec_ctx_t codec{};
 #endif
+
+  // A picture that is damaged, or that needs one that is.
+  VideoDecodeSubmitResult dropDamaged(const FrameTiming &timing,
+                                      std::string *error) {
+    const ShownSpan span = ShownSpan::of(timing);
+    ++droppedFrames;
+    if (damage.drop(span.begin, span.end, timing.keyFrame)) {
+      return VideoDecodeSubmitResult::Accepted;
+    }
+    latch(kTooMuchDamage, error);
+    return VideoDecodeSubmitResult::Rejected;
+  }
 
   void latch(const char *message, std::string *error) {
     assignError(error, message);
@@ -213,6 +227,7 @@ bool SoftwareVp8Decoder::configure(const VideoStreamConfiguration &configuration
   impl.awaitingKeyFrame = true;
   impl.endOfStream = Impl::EndOfStream::Streaming;
   impl.lastError.reset();
+  impl.damage = {};
   sink.flush(configuration.generation);
   return true;
 #endif
@@ -287,6 +302,12 @@ SoftwareVp8Decoder::submitCMSampleBuffer(CMSampleBufferRef sample,
   // A sync attachment alone cannot establish new VP8 references after a
   // seek. The low bit of the frame tag is set on every interframe.
   const bool keyFrame = (bytes[0] & 1U) == 0 && sampleIsSyncSample(sample);
+  const FrameTiming timing{CMSampleBufferGetPresentationTimeStamp(sample),
+                           CMSampleBufferGetDuration(sample), generation,
+                           keyFrame};
+  if (impl.damage.leavesOut(ShownSpan::of(timing).begin, keyFrame)) {
+    return impl.dropDamaged(timing, error);
+  }
   if (impl.awaitingKeyFrame && !keyFrame) {
     // Without the key frame this decode began on, a delta frame would be
     // reconstructed against references that belong to a retired timeline.
@@ -312,8 +333,7 @@ SoftwareVp8Decoder::submitCMSampleBuffer(CMSampleBufferRef sample,
                        nullptr, 0);
   if (decoded != VPX_CODEC_OK) {
     CVPixelBufferRelease(destination);
-    impl.latch("libvpx failed to decode a VP8 access unit", error);
-    return VideoDecodeSubmitResult::Rejected;
+    return impl.dropDamaged(timing, error);
   }
   ++impl.submittedFrames;
   ++impl.directSubmissions;
@@ -355,11 +375,12 @@ SoftwareVp8Decoder::submitCMSampleBuffer(CMSampleBufferRef sample,
   CVBufferSetAttachments(destination, impl.colorAttachments,
                          kCVAttachmentMode_ShouldPropagate);
 
-  FrameTiming timing{};
-  timing.presentationTime = CMSampleBufferGetPresentationTimeStamp(sample);
-  timing.duration = CMSampleBufferGetDuration(sample);
-  timing.generation = generation;
-  timing.keyFrame = keyFrame;
+  const ShownSpan span = ShownSpan::of(timing);
+  if (!impl.damage.show(span.begin, span.end, keyFrame)) {
+    CVPixelBufferRelease(destination);
+    impl.latch(kTooMuchDamage, error);
+    return VideoDecodeSubmitResult::Rejected;
+  }
   FrameLease lease(destination, timing);
   CVPixelBufferRelease(destination);
   if (!lease) {
@@ -462,6 +483,7 @@ void SoftwareVp8Decoder::flush(std::uint64_t nextGeneration) noexcept {
   impl.pending.reset();
   impl.generation = nextGeneration;
   impl.awaitingKeyFrame = true;
+  impl.damage.restart();
   impl.endOfStream = Impl::EndOfStream::Streaming;
   impl.lastError.reset();
   impl.currentCompressedBytes = 0;
@@ -530,6 +552,8 @@ VideoDecoderStats SoftwareVp8Decoder::stats() const noexcept {
   result.directSampleBufferBytes = impl.directBytes;
   result.deliveredFrames = impl.deliveredFrames;
   result.droppedFrames = impl.droppedFrames;
+  result.damagedFrames = impl.damage.totals().pictures;
+  result.stillSeconds = impl.damage.totals().seconds;
   result.backpressuredSubmissions = impl.backpressuredSubmissions;
   result.surfaceBudgetRejections = impl.surfaceBudgetRejections;
   result.outOfOrderDrops = 0;

@@ -159,6 +159,9 @@ struct VideoCodecConfigurationFacts {
   // optional, hint-only high-profile extension after that; two records with
   // the same core describe the same stream.
   std::uint32_t avcCoreBytes{0};
+  // AVC only: the width of frame_num in a slice header. 0 if its numbers say
+  // nothing about lost pictures: the stream may leave some out itself.
+  std::uint8_t frameNumberBits{0};
   VideoCodecColorFacts color{};
 
   friend constexpr bool

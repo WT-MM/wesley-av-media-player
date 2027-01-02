@@ -296,22 +296,29 @@ def contrast_case():
 
 def captions_case():
     """A system caption style with "allow video to override" off reaches the
-    text subtitle renderer: yellow on an opaque black box, half again as big."""
+    text subtitle renderer: yellow on an opaque black box, half again as big;
+    half transparent white stays white, and nothing dark shows through it."""
     cue = root / 'cue.srt'
     cue.write_text('1\n00:00:00,000 --> 00:00:29,000\nCaption style check\n')
     sizes = {}
-    for arm, style in (('plain', ''), ('styled', 'color=#ffffff00,background=#ff000000,scale=1.5')):
+    for arm, style in (('plain', ''), ('styled', 'color=#ffffff00,background=#ff000000,scale=1.5'),
+                       ('translucent', 'color=#80ffffff')):
         extra = {'WAM_TEST_CAPTION_APPEARANCE': style} if style else {}
         records, _ = run('captions-' + arm, [f'subsload:0:{cue}@1500', 'pause:0@400', 'layout:0@600',
                                              'report@50', f'grab:0:{root / ("captions-" + arm)}.png@100'], 5000, **extra)
         layer = next(r for r in of(records, 'test_layout') if r['name'] == 'subtitleLayer')
         sizes[arm] = layer['h']
-        if arm == 'styled':
+        if arm != 'plain':
             gw = int(of(records, 'test_window')[0]['geom'].split('x')[0])
-            w, _, rows = read_png(root / 'captions-styled.png')
+            w, _, rows = read_png(root / f'captions-{arm}.png')
             scale = w / gw
             pixels = [rows[y][x] for y in range(int(layer['y'] * scale), int((layer['y'] + layer['h']) * scale))
                       for x in range(int(layer['x'] * scale), int((layer['x'] + layer['w']) * scale))]
+        if arm == 'translucent':
+            letters = [max(r, g, b) for r, g, b, al in pixels if al > 100]
+            dark = sum(1 for value in letters if value < 230)
+            check(len(letters) > 200 and not dark, f'the edge shows through translucent letters ({dark} of {len(letters)} pixels)')
+        if arm == 'styled':
             yellow = sum(1 for r, g, b, al in pixels if r > 200 and g > 200 and b < 80 and al > 200)
             box = sum(1 for r, g, b, al in pixels if r < 20 and g < 20 and b < 20 and al > 240)
             check(yellow > 50, f'caption foreground colour not applied ({yellow} yellow pixels)')

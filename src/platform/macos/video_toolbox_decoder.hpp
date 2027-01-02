@@ -124,7 +124,8 @@ public:
   // decoded for the pictures that refer to it and delivers no frame.
   [[nodiscard]] VideoDecodeSubmitResult
   submitCMSampleBuffer(CMSampleBufferRef sample, std::uint64_t generation,
-                       std::string *error, bool neverShown = false);
+                       std::string *error, bool neverShown = false,
+                       bool referenceMissing = false);
 
   // Starts the exact generation's EOS lifecycle and asks VideoToolbox to emit
   // delayed output. This never drains a presentation frame. Once begun, new

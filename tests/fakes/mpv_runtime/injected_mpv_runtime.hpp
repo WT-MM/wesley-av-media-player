@@ -29,6 +29,7 @@ makeInjectedLinkedMpvRuntime(
       &::mpv_free,
       getProperty,
       getPropertyString,
+      &::mpv_get_time_us,
       &::mpv_initialize,
       &::mpv_observe_property,
       &::mpv_render_context_create,

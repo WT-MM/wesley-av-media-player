@@ -291,6 +291,9 @@ if(TARGET wam_native_core)
   add_executable(wam_mpegts_units_test mpegts_units_test.cpp)
   target_link_libraries(wam_mpegts_units_test PRIVATE wam_native_core)
   add_test(NAME mpegts_units COMMAND wam_mpegts_units_test)
+  add_executable(wam_damage_test damage_test.cpp)
+  target_link_libraries(wam_damage_test PRIVATE wam_native_core)
+  add_test(NAME damage COMMAND wam_damage_test)
   # Bug properties: each fixed bug restated as a rule over generated inputs
   # (docs/bug-properties.md). WAM_PROPERTY_SEED=<seed> replays one case.
   add_executable(wam_bug_properties_mpegts_test bug_properties_mpegts_test.cpp)
@@ -481,6 +484,7 @@ if(TARGET wam_native_core)
       wam_matroska_demuxer_test
       wam_mpegts_demuxer_test
       wam_mpegts_units_test
+      wam_damage_test
       wam_video_codec_configuration_test
       wam_native_media_source_test
       wam_native_playback_contract_test
@@ -841,8 +845,49 @@ if(APPLE)
       "${seek_pixels}/h264-no-idr.mp4" "${seek_pixels}/hevc-cra.mp4"
       "${seek_pixels}/hevc-bla.mp4" "${seek_pixels}/hevc-idr10.mp4"
       "${seek_pixels}/h264-open.mkv" "${seek_pixels}/h264-open.ts" "${seek_pixels}/h264-open.flv"
-      "${seek_pixels}/hevc-cra.mkv" "${seek_pixels}/hevc-cra.ts" "${seek_pixels}/h264-broadcast.ts")
-    set_tests_properties(macos_seek_pixels PROPERTIES FIXTURES_REQUIRED seek_pixels TIMEOUT 180)
+      "${seek_pixels}/h264-no-idr.ts" "${seek_pixels}/h264-broadcast.ts"
+      "${seek_pixels}/hevc-cra.mkv" "${seek_pixels}/hevc-cra.ts")
+    if(WAM_ENABLE_AVCODEC_STAGE)
+      set(damaged_by_ffmpeg "${seek_pixels}/mpeg4-asp.mp4")
+    endif()
+    add_test(NAME macos_damaged_pixels COMMAND wam_seek_pixels_test --damaged ${damaged_by_ffmpeg}
+      "${seek_pixels}/h264-closed.mp4" "${seek_pixels}/h264-open.mp4"
+      "${seek_pixels}/h264-open.ts" "${seek_pixels}/two-channels.ts" "${seek_pixels}/hevc-cra.mp4"
+      "${seek_pixels}/hevc-idr10.mp4" "${seek_pixels}/h264-open.mkv"
+      "${seek_pixels}/vp8.webm" "${seek_pixels}/mpeg4.avi")
+    set_tests_properties(macos_seek_pixels macos_damaged_pixels PROPERTIES
+      FIXTURES_REQUIRED seek_pixels TIMEOUT 600)
+
+    set(damaged_sound "${PROJECT_BINARY_DIR}/damaged-sound")
+    add_executable(wam_damaged_sound_test damaged_sound_test.mm)
+    target_link_libraries(wam_damaged_sound_test PRIVATE wam_macos_native_backend_test_seams)
+    add_test(NAME damaged_sound_fixtures COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/damaged_sound_fixtures.py" "${WAM_TEST_FFMPEG}" "${damaged_sound}")
+    set_tests_properties(damaged_sound_fixtures PROPERTIES FIXTURES_SETUP damaged_sound TIMEOUT 120)
+    set(damaged_sounds aac.m4a aac.mkv mp3.mkv ac3.mkv eac3.mp4 opus.mkv flac.mkv pcm.mkv)
+    if(WAM_ENABLE_AVCODEC_STAGE)
+      list(APPEND damaged_sounds dts.mkv truehd.mkv)
+    endif()
+    list(TRANSFORM damaged_sounds PREPEND "${damaged_sound}/")
+    add_test(NAME macos_damaged_sound COMMAND wam_damaged_sound_test ${damaged_sounds})
+    set_tests_properties(macos_damaged_sound PROPERTIES
+      FIXTURES_REQUIRED damaged_sound TIMEOUT 600)
+    # Four seconds of picture over two of sound, for each reader.
+    set(past_sound "${PROJECT_BINARY_DIR}/seek-past-sound")
+    add_executable(wam_seek_past_sound_test seek_past_sound_test.mm)
+    target_link_libraries(wam_seek_past_sound_test PRIVATE wam_macos_native_backend)
+    set(past_sound_files)
+    foreach(kind mp4 mkv ts flv)
+      list(APPEND past_sound_files "${past_sound}.${kind}")
+      add_test(NAME seek_past_sound_${kind} COMMAND "${WAM_TEST_FFMPEG}"
+        -v error -y -f lavfi -i testsrc2=size=320x180:rate=30:duration=4
+        -f lavfi -i sine=frequency=330:sample_rate=48000:duration=2
+        -c:v libx264 -preset veryfast -g 30 -bf 2 -pix_fmt yuv420p
+        -c:a aac -ac 2 "${past_sound}.${kind}")
+      set_tests_properties(seek_past_sound_${kind} PROPERTIES FIXTURES_SETUP seek_past_sound)
+    endforeach()
+    add_test(NAME macos_seek_past_sound COMMAND wam_seek_past_sound_test ${past_sound_files})
+    set_tests_properties(macos_seek_past_sound PROPERTIES FIXTURES_REQUIRED seek_past_sound TIMEOUT 60)
     # Reordered pictures, a sync sample every second and edited AAC.
     set(seek_fixture "${PROJECT_BINARY_DIR}/seek-reordered.mp4")
     add_test(NAME seek_reordered_fixture COMMAND "${WAM_TEST_FFMPEG}"
@@ -1596,7 +1641,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal midfail pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome interfacecost fonts idle playlisttitle chapters gototime abloop loops atend atendlengths dragend cutfilm subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate panelsubtitles)
+  foreach(ui_case refusal midfail damaged cutoff pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome interfacecost mpvpace fonts idle playlisttitle chapters gototime abloop loops atend atendlengths dragend pastsound cutfilm subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate panelsubtitles)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

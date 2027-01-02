@@ -2936,6 +2936,8 @@ struct MatroskaCursor::Impl {
   Phase phase{Phase::SeekingStart};
   // Whether `walk` is in the Cluster at `clusterIndex`, or still has to enter.
   bool inCluster{false};
+  bool damaged{false};  // and no sample given since
+  std::uint32_t unreadable{0};  // Blocks of sound in a row
   BlockWalk walk;
   // THE ONE-BLOCK LOOKAHEAD.
   //
@@ -3006,6 +3008,13 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
         if (status == WalkCancelled) {
           return MatroskaCursorCancelled{};
         }
+        if (status == WalkInvalid &&
+            impl_->phase == Impl::Phase::Streaming && state.unchanged()) {
+          // The rest of the Cluster is lost; where the next one is was known
+          // before.
+          impl_->damaged = true;
+          break;
+        }
         if (status != WalkOk) {
           return MatroskaCursorFailure{state.unchanged()
                                            ? walkError(status)
@@ -3058,6 +3067,7 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
           }
           sample.presentationTime = *presentation;
           sample.keyFrame = block.keyFrame;
+          sample.afterDamage = std::exchange(impl_->damaged, false);
           if (block.duration) {
             const auto duration = timeFromSignedTick(
                 static_cast<std::int64_t>(*block.duration),
@@ -3098,7 +3108,7 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
               ? timeline->project(block.offset)
               : wholeDiscardTail
               ? std::optional<AacTickGridProjection>(AacTickGridProjection{impl_->expectedAudioOrdinal})
-              : softwareAudio
+              : softwareAudio && !impl_->damaged
               ? (softwareAudioTickAdmitted(*tick, impl_->expectedAudioOrdinal, samplesPerAccessUnit,
                                    state.timestampScaleNanoseconds)
                   ? std::optional<AacTickGridProjection>(AacTickGridProjection{impl_->expectedAudioOrdinal})
@@ -3110,6 +3120,13 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
             return MatroskaCursorFailure{MediaRefusalClass::InvalidTimeline,
                                          "audio Block is off the exact AU grid"};
           }
+          if (timeline == nullptr && block.offset != impl_->startBlockOffset &&
+              projection->accessUnitOrdinal > impl_->expectedAudioOrdinal) {
+            // Packets are missing. Time goes on where this one says.
+            impl_->expectedAudioOrdinal = projection->accessUnitOrdinal;
+            sample.afterDamage = true;
+          }
+          impl_->damaged = false;
           // Opus packets carry their own duration in the TOC byte. A track
           // that changes packet duration mid-stream would silently desync the
           // ordinal grid the timestamps are rebuilt from, so every emitted
@@ -3194,6 +3211,7 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
             mpegConfiguration.sampleRate = ac3Configuration.sampleRate;
             mpegConfiguration.channelCount = ac3Configuration.channelCount;
             mpegConfiguration.samplesPerAccessUnit = samplesPerAccessUnit;
+            bool broken = false;
             for (std::uint16_t index = 0; index < block.frameCount; ++index) {
               std::array<std::byte, kAc3MinimumSyncframeBytes> header{};
               const ByteRange frame = block.frames[index].bytes;
@@ -3214,11 +3232,26 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
                        : ac3SyncframeMatches(bytes, frame.size,
                                              ac3Configuration, enhanced);
               if (!matched) {
+                // No header at all is damage, and another one a change.
+                codec::MpegAudioFrame mpegFrame;
+                codec::Ac3SyncFrame ac3Frame;
+                broken = mpeg ? codec::readMpegAudioFrameHeader(bytes, mpegFrame) != codec::MpegAudioAdmissionError::None
+                              : codec::readAc3SyncframeHeader(bytes, ac3Frame) != codec::Ac3AdmissionError::None;
+                if (broken) break;
                 return MatroskaCursorFailure{
                     MediaRefusalClass::UnsupportedTrack,
                     "audio frame header does not match the admitted stream"};
               }
             }
+            // The next Block says what is missing. A hundred of them are about
+            // three seconds, and more than DamageCredit allows.
+            constexpr std::uint32_t kMaximumUnreadable{100};
+            if (broken && ++impl_->unreadable < kMaximumUnreadable) continue;
+            if (broken) {
+              return MatroskaCursorFailure{MediaRefusalClass::InvalidContainer,
+                                           "no audio frame header can be read"};
+            }
+            impl_->unreadable = 0;
           }
           if (softwareAudio) {
             for (unsigned index = 0; index < block.frameCount; ++index) {
@@ -3557,7 +3590,13 @@ MatroskaPlanOutcome MatroskaPreparedAsset::planGeneration(
       }
     }
 
-    if (state.audio) {
+    const MediaTrackDescriptor* const sound =
+        state.audio ? findMediaTrack(*state.descriptor, state.audio->id) : nullptr;
+    if (const auto silent = sound != nullptr && state.video && mode == MediaSeekMode::Accurate
+                                ? audioWindowAfterSound(*sound, target)
+                                : std::nullopt) {
+      plan.audioWindow = *silent;
+    } else if (state.audio) {
       std::optional<MediaTime> presentationStart;
       if (mode == MediaSeekMode::Accurate) {
         presentationStart =

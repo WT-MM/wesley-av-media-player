@@ -860,7 +860,8 @@ bool PlayerCore::ensureRenderContext() {
   return true;
 }
 
-void PlayerCore::render(int framebuffer, int width, int height, bool flip_y) {
+void PlayerCore::render(int framebuffer, int width, int height, bool flip_y,
+                        std::chrono::microseconds *early) {
   if (width <= 0 || height <= 0)
     return;
   std::scoped_lock lock(render_mutex_);
@@ -882,19 +883,28 @@ void PlayerCore::render(int framebuffer, int width, int height, bool flip_y) {
   // expose or resize even when MPV_RENDER_UPDATE_FRAME is not set.
   api().mpv_render_context_update(render_context);
   mpv_render_frame_info nextFrame{};
-  if (collect_fallback_metrics_) {
+  if (collect_fallback_metrics_ || early) {
     const mpv_render_param query{MPV_RENDER_PARAM_NEXT_FRAME_INFO, &nextFrame};
     if (api().mpv_render_context_get_info(render_context, query) < 0) nextFrame = {};
   }
   mpv_opengl_fbo target{framebuffer, width, height, 0};
   int flip = flip_y ? 1 : 0;
+  int wait = early ? 0 : 1;
   mpv_render_param parameters[] = {
       {MPV_RENDER_PARAM_OPENGL_FBO, &target},
       {MPV_RENDER_PARAM_FLIP_Y, &flip},
+      {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &wait},
       {MPV_RENDER_PARAM_INVALID, nullptr},
   };
   const int result = api().mpv_render_context_render(render_context, parameters);
   if (collect_fallback_metrics_) fallback_frame_counters_.rendered(nextFrame, result);
+  if (early && (nextFrame.flags & MPV_RENDER_FRAME_INFO_PRESENT)) {
+    const std::int64_t now = api().mpv_get_time_us(handle_);
+    // Documented as microseconds too, but mpv 0.42 fills in nanoseconds.
+    const std::int64_t due = nextFrame.target_time > now * 100 ? nextFrame.target_time / 1000
+                                                               : nextFrame.target_time;
+    *early = std::chrono::microseconds(std::max<std::int64_t>(0, due - now));
+  }
 }
 
 bool PlayerCore::releaseRenderContext() {

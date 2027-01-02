@@ -10,6 +10,7 @@
 #include <QtGlobal>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #if defined(WAM_QT_TEST_SEAMS)
 #include <functional>
@@ -136,7 +137,11 @@ class PlayerCore final : public std::enable_shared_from_this<PlayerCore> {
 
   // These methods are called only from Qt Quick's OpenGL render thread.
   bool ensureRenderContext();
-  void render(int framebuffer, int width, int height, bool flip_y);
+  // mpv hands a picture over up to 50 ms before it is due, and render() waits
+  // for that time. Given `early` it returns as soon as it has drawn, and says
+  // there how long the picture should still wait.
+  void render(int framebuffer, int width, int height, bool flip_y,
+              std::chrono::microseconds* early = nullptr);
   void beginFallbackMetricsEpoch();
   [[nodiscard]] NativePlaybackMetricsSample fallbackMetrics() const;
   // Returns false only when a retained renderer belongs to a different or

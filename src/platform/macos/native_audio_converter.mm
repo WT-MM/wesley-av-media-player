@@ -3,6 +3,7 @@
 #include "native_audio_admission.hpp"
 #include "native_audio_converter_backends.hpp"
 
+#include "media/damage.hpp"
 #include "media/audio_downmix.hpp"
 #include "media/media_codec_facts.hpp"
 #include "core_media_codec_facts.hpp"
@@ -432,6 +433,12 @@ struct NativeAudioConverter::Impl {
     decoded_cursor_frame = 0;
     accepted_pcm_frames = 0;
     aac = {};
+    credit = {};
+    feed_frame = 0;
+    silence_frames = 0;
+    silence_due = false;
+    fade_out_frames = fade_in_frames = 0;
+    was_silent = false;
     statistics.decodedPcmFrames = 0;
     statistics.discardedTrimFrames = 0;
     statistics.insertedSilenceFrames = 0;
@@ -496,6 +503,15 @@ struct NativeAudioConverter::Impl {
     const std::uint64_t expected = accepted_pcm_frames - frame_deficit_frames;
     return decoded <= expected &&
            expected - decoded <= tail_shortfall_bound_frames;
+  }
+
+  // Packets that the decoder has taken.
+  void feed(std::size_t count) noexcept {
+    for (std::size_t i = 0; i < count; ++i) {
+      feed_frame += packet_frames[next_packet + i];
+    }
+    next_packet += count;
+    saturatingAdd(statistics.consumedPackets, count);
   }
 
   // The fold for the roles the backend reports now; empty when it reports
@@ -567,6 +583,109 @@ struct NativeAudioConverter::Impl {
                       decodedAfter) &&
            decodedWithinBudget(*decodedAfter) &&
            checkedFrameEnd(decoded_cursor_frame, producedFrames, cursorAfter);
+  }
+
+  // --- Damage: a packet that cannot be decoded, or that never came, is a
+  // silence of the same length, and the decoder begins anew behind it. Decoded
+  // frames and silence together keep the exact timeline.
+
+  // How long the silence is depends on the packet that comes next, which a new
+  // decoder may not give in full.
+  [[nodiscard]] bool restartBehindDamage(std::string *error) noexcept {
+    silence_due = true;
+    try {
+      if (backend->reset(nullptr)) return true;
+    } catch (...) {
+    }
+    return failPump(error, "audio decoder could not start behind the damage");
+  }
+
+  // Goes on behind packets that gave nothing of use, and behind those whose time
+  // has been filled already.
+  [[nodiscard]] NativeAudioPumpResult abandon(std::size_t taken,
+                                              std::string *error) noexcept {
+    feed(std::min(taken, packet_count - next_packet));
+    while (next_packet < packet_count && feed_frame < decoded_cursor_frame) {
+      feed(1);
+    }
+    if (!restartBehindDamage(error)) return NativeAudioPumpResult::Failed;
+    if (next_packet == packet_count) releaseSample();
+    return NativeAudioPumpResult::Progress;
+  }
+
+  // A decoder may swallow a broken packet without a word, as with AAC and MP3, or
+  // a part of it, as with Opus. This is asked when it has released its input, and
+  // so given all that it can for it. In a good file it is never behind.
+  [[nodiscard]] bool swallowedPacket() const noexcept {
+    return proven && !silence_due && silence_frames == 0 &&
+           !capabilities.idleConvertRetries && audio.bytesPerPacket == 0 &&
+           feed_frame - decoded_cursor_frame >=
+               static_cast<std::int64_t>(audio.framesPerPacket) / 4 +
+                   tail_shortfall_bound_frames;
+  }
+
+  // Sound is missing from the decoded cursor on. False if that is too much.
+  [[nodiscard]] bool miss(std::int64_t end, std::string *error) noexcept {
+    const auto heard = static_cast<double>(
+        end - std::min(end, std::max(decoded_cursor_frame,
+                                     presentation_floor_frame)));
+    if (!credit.allows(heard / sample_rate)) {
+      return failPump(error,
+                      "too much of the sound is damaged for this player");
+    }
+    credit.missed(heard / sample_rate);
+    saturatingAdd(statistics.damagedFrames,
+                  static_cast<std::uint64_t>(end - decoded_cursor_frame));
+    return true;
+  }
+
+  [[nodiscard]] bool measureSilence(bool packetFollows,
+                                    std::string *error) noexcept {
+    silence_due = false;
+    const std::int64_t lead =
+        !packetFollows ? std::int64_t{lead_in_frames} - frame_deficit_frames
+        : lead_in_is_first_packet ? packet_frames[next_packet]
+                                  : lead_in_frames;
+    std::int64_t end = 0;
+    if (__builtin_add_overflow(feed_frame, lead, &end) ||
+        end < decoded_cursor_frame) {
+      return failPump(error, "generation-local PCM accounting overflowed");
+    }
+    silence_frames = static_cast<std::uint64_t>(end - decoded_cursor_frame);
+    return miss(end, error);
+  }
+
+  // One slab of the silence, as if the decoder had given it.
+  [[nodiscard]] NativeAudioBackendResult silentBlock() noexcept {
+    NativeAudioBackendResult block;
+    block.producedFrames = static_cast<std::size_t>(std::min<std::uint64_t>(
+        silence_frames, NativeAudioConverter::kFramesPerPump));
+    std::fill_n(pcm.data(), block.producedFrames * audio.channels, 0.0f);
+    return block;
+  }
+
+  // What was heard last fades out into a silence, and what follows it fades in:
+  // a click at each end would be worse than the silence. A packet of TrueHD is
+  // shorter than a fade, and then both go on at once. `pcm` is stereo here.
+  void softenEdges(std::size_t frames, bool silent) noexcept {
+    constexpr std::size_t kChannels = media::NativePcmRing::kChannels;
+    if (std::exchange(was_silent, silent) != silent) {
+      (silent ? fade_out_frames : fade_in_frames) = kEdgeFrames;
+      if (silent) held_frame = last_frame;
+    }
+    for (std::size_t frame = 0;
+         frame < frames && fade_out_frames + fade_in_frames != 0; ++frame) {
+      const float out = static_cast<float>(fade_out_frames) / kEdgeFrames;
+      const float in = 1.0f - static_cast<float>(fade_in_frames) / kEdgeFrames;
+      for (std::size_t c = 0; c < kChannels; ++c) {
+        float &value = pcm[frame * kChannels + c];
+        value = value * in + held_frame[c] * out;
+      }
+      fade_out_frames -= fade_out_frames != 0;
+      fade_in_frames -= fade_in_frames != 0;
+    }
+    std::copy_n(pcm.data() + (frames - 1) * kChannels, kChannels,
+                last_frame.data());
   }
 
   // Everything a backend return value must satisfy before any part of it is
@@ -1233,7 +1352,23 @@ struct NativeAudioConverter::Impl {
   bool prepared_decode_only{false};
   bool prepared_discontinuity{false};
   std::uint32_t prepared_decoded_audio_frames{0};
+  std::uint64_t prepared_gap_frames{0};
   bool has_input_timeline{false};
+  // See restartBehindDamage. About 5 ms at each edge of a silence.
+  static constexpr std::uint32_t kEdgeFrames{256};
+  media::DamageCredit credit;
+  // Where the packet begins that is fed next, on the decoder's frame grid.
+  std::int64_t feed_frame{0};
+  std::uint64_t silence_frames{0};
+  std::uint32_t fade_out_frames{0};
+  std::uint32_t fade_in_frames{0};
+  std::array<float, media::NativePcmRing::kChannels> last_frame{};
+  std::array<float, media::NativePcmRing::kChannels> held_frame{};
+  bool was_silent{false};
+  bool silence_due{false};
+  // The decoder has given something of this track. Until then a refusal says
+  // that it is the wrong decoder, and not that the file is damaged.
+  bool proven{false};
   InputPhase input_phase{InputPhase::Idle};
   bool eof_requested{false};
   bool drained{false};
@@ -1244,7 +1379,13 @@ NativeAudioConverter::NativeAudioConverter(
     NativeAudioBackendWake wake)
     : impl_(std::make_unique<Impl>(ring, std::move(backend), wake)) {}
 
-NativeAudioConverter::~NativeAudioConverter() { close(); }
+NativeAudioConverter::~NativeAudioConverter() {
+  if (impl_->statistics.damagedFrames != 0) {
+    std::fprintf(stderr, "WAM: damaged sound_ms=%.0f\n",
+                 1000.0 * static_cast<double>(impl_->statistics.damagedFrames) / impl_->sample_rate);
+  }
+  close();
+}
 
 namespace {
 
@@ -1345,6 +1486,7 @@ bool NativeAudioConverter::configure(const media::MediaTrackDescriptor &track,
   }
   state.audio = *track.audio;
   state.track = track.id;
+  state.proven = false;
   // Only an AudioToolbox magic cookie is restated by every CoreMedia sample's
   // format description; formatMatches() compares against it.
   state.cookie_size = track.codecConfigurationKind ==
@@ -1394,7 +1536,7 @@ NativeAudioConverter::prepare(const media::MediaSample &sample,
   }
   if (state.eof_requested || state.drained || sample.track != state.track ||
       sample.kind != media::MediaSampleKind::EncodedAudio ||
-      sample.discontinuity || sample.sampleCount == 0 ||
+      sample.sampleCount == 0 ||
       sample.sampleCount > kMaximumPackets || !sample.payload ||
       sample.payload.byteSize() == 0 ||
       sample.payload.byteSize() > kMaximumEncodedBytes) {
@@ -1451,8 +1593,15 @@ NativeAudioConverter::prepare(const media::MediaSample &sample,
     return outcome;
   }
 
+  // A piecewise timeline states its gaps in the extents.
+  const std::uint64_t gapFrames =
+      state.has_input_timeline && sample.discontinuity && !piecewise &&
+              sampleStart > state.expected_input_frame
+          ? static_cast<std::uint64_t>(sampleStart - state.expected_input_frame)
+          : 0;
   const bool timelineAdmissible =
-      state.has_input_timeline ? sampleStart == state.expected_input_frame
+      state.has_input_timeline
+          ? gapFrames != 0 || sampleStart == state.expected_input_frame
       : state.timeline.trimBeforeFloor
           ? sampleStart <= state.presentation_floor_frame
           : sampleStart == state.presentation_floor_frame;
@@ -1461,7 +1610,8 @@ NativeAudioConverter::prepare(const media::MediaSample &sample,
   std::uint64_t acceptedAfter = 0;
   if (!timelineAdmissible || sample.decodeOnly ||
       (needsRefreshProof && !immediatePlayoutFrame(nativeSample, error)) ||
-      !checkedAdd(state.accepted_pcm_frames, totalFrames, &acceptedAfter)) {
+      !checkedAdd(state.accepted_pcm_frames, totalFrames, &acceptedAfter) ||
+      !checkedAdd(acceptedAfter, gapFrames, &acceptedAfter)) {
     state.clearInputMetadata();
     assignError(error,
                 "audio sample does not continue the exact generation timeline");
@@ -1505,6 +1655,7 @@ NativeAudioConverter::prepare(const media::MediaSample &sample,
   state.prepared_key_frame = sample.keyFrame;
   state.prepared_decode_only = sample.decodeOnly;
   state.prepared_discontinuity = sample.discontinuity;
+  state.prepared_gap_frames = gapFrames;
   state.prepared_decoded_audio_frames = sample.decodedAudioFrames;
   state.prepared_serial = state.next_prepare_serial;
   state.prepared_native_identity = borrowed->opaqueAddress();
@@ -1599,6 +1750,14 @@ bool NativeAudioConverter::commitPrepared(
       return false;
     }
     state.has_input_timeline = true;
+    state.feed_frame = state.prepared_start_frame;
+  }
+  if (state.prepared_gap_frames != 0 || state.swallowedPacket()) {
+    state.feed_frame += static_cast<std::int64_t>(state.prepared_gap_frames);
+    if (!state.restartBehindDamage(nullptr)) {
+      state.failClosedProtocol();
+      return false;
+    }
   }
   if (state.aac.piecewise) {
     state.aac.commit(sample.sampleCount);
@@ -1639,7 +1798,16 @@ NativeAudioPumpResult NativeAudioConverter::pump(std::string *error) {
       state.input_phase == Impl::InputPhase::AwaitingRelease;
   const bool hasInput = state.input_phase == Impl::InputPhase::Feeding &&
                         state.next_packet < state.packet_count;
-  if (!hasInput && !awaitingRelease && !state.eof_requested) {
+  if (state.eof_requested && state.input_phase == Impl::InputPhase::Idle &&
+      state.swallowedPacket() && !state.restartBehindDamage(error)) {
+    return NativeAudioPumpResult::Failed;
+  }
+  if (state.silence_due && (hasInput || state.eof_requested) &&
+      !state.measureSilence(hasInput, error)) {
+    return NativeAudioPumpResult::Failed;
+  }
+  const bool silent = state.silence_frames != 0;
+  if (!silent && !hasInput && !awaitingRelease && !state.eof_requested) {
     return NativeAudioPumpResult::NeedsInput;
   }
   if (hasInput && state.encoded_data == nullptr) {
@@ -1658,13 +1826,22 @@ NativeAudioPumpResult NativeAudioConverter::pump(std::string *error) {
   const bool sendingEof = state.eof_requested && !hasInput && !awaitingRelease;
   NativeAudioBackendResult converted;
   try {
-    converted = state.backend->convert(
-        {byteSpan, packetSpan, sendingEof},
-        std::span<float>(state.pcm.data(),
-                         kFramesPerPump * state.audio.channels));
+    converted = silent ? state.silentBlock()
+                       : state.backend->convert(
+                             {byteSpan, packetSpan, sendingEof},
+                             std::span<float>(state.pcm.data(),
+                                              kFramesPerPump *
+                                                  state.audio.channels));
   } catch (...) {
     state.failPump(error, "native audio backend convert threw");
     return NativeAudioPumpResult::Failed;
+  }
+  if (converted.failed && converted.damaged && state.proven && hasInput &&
+      converted.consumedPackets <= packetSpan.size()) {
+    // It does not say which of the packets was broken, so all that it took are
+    // missing; it takes as many as fill one slab.
+    return state.abandon(std::max<std::size_t>(converted.consumedPackets, 1),
+                         error);
   }
   if (!state.resultWithinContract(converted, packetSpan.size(), sendingEof)) {
     state.failPump(error, state.backend->failureReason() ? state.backend->failureReason() :
@@ -1675,12 +1852,16 @@ NativeAudioPumpResult NativeAudioConverter::pump(std::string *error) {
   std::int64_t cursorAfter = 0;
   if (!state.projectDecodedBlock(converted.producedFrames, &decodedAfter,
                                  &cursorAfter)) {
+    if (state.proven && !silent && !state.capabilities.idleConvertRetries &&
+        state.lease) {
+      // A broken packet of Opus can claim to be longer than it is.
+      return state.abandon(converted.consumedPackets, error);
+    }
     state.failPump(error,
                    "decoded audio exceeds its exact accepted timeline budget");
     return NativeAudioPumpResult::Failed;
   }
-  state.next_packet += converted.consumedPackets;
-  saturatingAdd(state.statistics.consumedPackets, converted.consumedPackets);
+  state.feed(converted.consumedPackets);
   saturatingAdd(state.statistics.producedFrames, converted.producedFrames);
   if (state.input_phase == Impl::InputPhase::Feeding &&
       state.next_packet == state.packet_count) {
@@ -1693,6 +1874,19 @@ NativeAudioPumpResult NativeAudioConverter::pump(std::string *error) {
       return NativeAudioPumpResult::Failed;
     }
     state.releaseSample();
+  }
+  if (silent) {
+    state.silence_frames -= converted.producedFrames;
+  } else if (converted.lost) {
+    if (!state.proven) {
+      state.failPump(error, "the first sound of the track cannot be decoded");
+      return NativeAudioPumpResult::Failed;
+    }
+    if (!state.miss(cursorAfter, error)) return NativeAudioPumpResult::Failed;
+  } else if (converted.producedFrames != 0) {
+    state.proven = true;
+    state.credit.played(static_cast<double>(converted.producedFrames) /
+                        state.sample_rate);
   }
   if (converted.producedFrames != 0) {
     if (!state.capabilities.channelRolesAtConfigure &&
@@ -1730,6 +1924,7 @@ NativeAudioPumpResult NativeAudioConverter::pump(std::string *error) {
       media::applyStereoDownmix(state.downmix, state.pcm,
                                 converted.producedFrames);
     }
+    state.softenEdges(converted.producedFrames, silent || converted.lost);
     if (state.aac.piecewise) {
       state.aac.pendingCount = converted.producedFrames;
       state.aac.pendingOffset = 0;
