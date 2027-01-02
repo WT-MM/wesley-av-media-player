@@ -384,13 +384,14 @@ struct Step {
     need(is()->playing == was()->playing || (told->opened && e.entry > told->entry), "13: opening changes what is shown as playing");
     if (told->opened && e.entry > told->entry) {
       may |= kLoop | kEdit | kChapters | kPlay;
+      need(!effect<effect::SaveMemory>(), "53: a new entry saves the record");
       need(std::holds_alternative<loop::None>(is()->loop.value) && is()->edit_from == 0 && !is()->edit_to, "10: a new entry keeps the loop or the edit");
     }
     if (!told->opened) {
       const double length = is()->duration, asked = was()->position;
       const bool over = was()->phase == Phase::Opening && asked >= 5 && asked == told->at && length > 0 && asked > length - 5;
       need(near(is()->position, over && !dragging ? 0 : length > 0 ? std::min(asked, length) : asked), "4, 5: a seek while opening is lost, or a place at the end is kept");
-      const bool resumed = was()->phase == Phase::Opening && told->at >= 5 && !over && near(inside(place), told->at);
+      const bool resumed = was()->phase == Phase::Opening && told->at >= 5 && !over && inside(place) == told->at;
       bool tells = false;
       for (const Effect& each : said)
         if (const auto* tell = std::get_if<effect::Tell>(&each.value)) tells |= std::holds_alternative<message::Resumed>(tell->message.value);

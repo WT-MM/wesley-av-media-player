@@ -76,7 +76,7 @@ TAPS = {
         'void PlayerController::setAudioDelay(double seconds)': ev('AudioDelay{seconds}'),
         'void PlayerController::setAudioOutput(const QString &mpvDevice, std::uint32_t nativeDevice)':
             ev('Device{::app_core::Device{nativeDevice, mpvDevice != QLatin1String("auto"), mpvDevice == QLatin1String("auto") ? "auto" : "dac"}}'),
-        'void PlayerController::selectAudioTrack(int index)': f'index >= 0 && index < static_cast<int>(audio_tracks_.size()) ? std::optional({ev("ChooseAudio{audio_tracks_[static_cast<std::size_t>(index)].nativeId}")}) : {NONE}',
+        'void PlayerController::selectAudioTrack(int index)': f'index >= 0 && index < static_cast<int>(audio_tracks_.size()) ? std::optional({ev("ChooseAudio{::wam::tape::Tape::only().asked.emplace(nativeRouteActive() ? audio_tracks_[static_cast<std::size_t>(index)].nativeId : ::wam::tape::Tape::only().audioNumber(audio_tracks_[static_cast<std::size_t>(index)].mpvAid))}")}) : {NONE}',
     },
     'src/qt/player_controller_video_transform.cpp': {
         'void PlayerController::rotateVideo(int quarterTurns)': ev('Turn{quarterTurns}'),
@@ -122,20 +122,23 @@ PLACES = {
     if (!track) return {ev('ChooseText{}')};
     if (track->generatedCues) return std::nullopt;
     if (track->closedCaptions) return {ev('ChooseText{::app_core::TrackKey{::app_core::Origin::Captions, 0, ""}}')};
-    if (const std::uint64_t own = track->matroskaTrack ? track->matroskaTrack : track->mp4Track)
+    if (const std::uint64_t own = track->mpvSid && !nativeRouteActive() && track->origin == SubtitleSources::Origin::Embedded ? ::wam::tape::Tape::only().textNumber(track->mpvSid) : track->matroskaTrack ? track->matroskaTrack : track->mp4Track)
       return {ev('ChooseText{::app_core::TrackKey{::app_core::Origin::File, own, ""}}')};
     return {ev('ChooseText{::app_core::TrackKey{::app_core::Origin::Beside, 0, ' + NAME + '(track->filePath.string())}}')};
   }}());
 '''),
         ('void PlayerController::updateLoading(bool loading) {\n', 'after', f'''  std::optional<::app_core::Event> tape_opened;
   TAPE_MINE(this) if (!loading && std::holds_alternative<MediaOpening>(media_phase_)) {{
-    if (!nativeRouteActive()) tape.mpvHasIt();
+    const bool tape_mpv = !nativeRouteActive();
     const auto descriptor = native_ ? native_->mediaDescriptor() : nullptr;
     const std::optional<std::uint64_t> tape_audio = descriptor && descriptor->selectedAudio ? std::optional<std::uint64_t>(*descriptor->selectedAudio) : std::nullopt;
+    tape.opened = false;
+    if (tape_mpv) tape.listed(mpv_.intProperty("track-list/count").value_or(0), TAPE_TRACKS(mpv_), chapters_->starts());
     tape.opened = true;
-    tape_opened = {ev('Opened{tape.session, 1, position_, {::app_core::Engine::Native, duration_, native_seek_ceiling_, ' + SIZE.format('width') + ', ' + SIZE.format('height') + ', 0, 0, 0, video_hdr_, tape_audio, tape.asked, false, false, false, false}}')};
+    tape_opened = {ev('Opened{tape.session, 1, position_, {tape_mpv ? ::app_core::Engine::Mpv : ::app_core::Engine::Native, duration_, native_seek_ceiling_, ' + SIZE.format('width') + ', ' + SIZE.format('height') + ', 0, 0, 0, video_hdr_, tape_mpv && tape.audioNumber(mpv_.currentTrackId("aid")) ? std::optional(tape.audioNumber(mpv_.currentTrackId("aid"))) : tape_audio, tape.asked, tape_mpv, tape_mpv, tape_mpv, tape_mpv}}')};
   }}
   TAPE_IN(this, tape_opened);
+  TAPE_MINE(this) if (tape_opened && !nativeRouteActive()) tape.listed(mpv_.intProperty("track-list/count").value_or(0), TAPE_TRACKS(mpv_), chapters_->starts());
 '''),
         ('void PlayerController::adoptNativeCommit(const NativeSeekIntent &intent) {\n', 'after', '  TAPE_MINE(this) tape.seek(intent.request, intent.target, tape.step);\n'),
         ('  switch (owner.previewFrame(intent.target, intent.gesture, intent.request)) {\n  case NativeEngine::PreviewDisposition::Accepted:\n', 'after', '    ::wam::tape::Tape::only().preview(intent.request, intent.target);\n'),
@@ -146,7 +149,26 @@ PLACES = {
     for (const auto &sidecar : sidecars) tape_files.push_back({{{NAME}(sidecar.string()), SubtitleSources::sameStem(sidecar, media)}});
     TAPE_IN(this, {ev('Beside{' + NAME + '(source_), tape_files}')});
 '''),
+        ('QByteArrayLiteral("relative+exact")});', 'instead', 'QByteArrayLiteral("relative+exact")}, ::wam::tape::Tape::only().tagged(::wam::tape::Tape::kSeek, std::clamp(position_ + seconds, 0.0, duration_ > 0 ? duration_ : position_ + std::abs(seconds))));'),
+        ('QByteArrayLiteral("frame-back-step")});', 'instead', 'QByteArrayLiteral("frame-back-step")}, ::wam::tape::Tape::only().tagged(::wam::tape::Tape::kStep, direction));'),
         ('    subtitles_->addClosedCaptionsSource();\n', 'before', f'    TAPE_IN(this, {ev("SawCaptions{" + SESSION + "}")});\n'),
+    ],
+    'src/qt/mpv_engine.cpp': [
+        ('  setPropertyAsync("time-pos", MPV_FORMAT_DOUBLE, &value);\n', 'instead', '''  if (const ReadyMpvClient client = readyMpvClient(core.get()))
+    client.api->mpv_set_property_async(client.handle, ::wam::tape::Tape::only().tagged(::wam::tape::Tape::kSeek, target), "time-pos", MPV_FORMAT_DOUBLE, &value);
+'''),
+        ('  const int result = sendCommand({QByteArrayLiteral("seek"),\n', 'before', '''  static_cast<void>(::wam::tape::Tape::only().tagged(exact ? ::wam::tape::Tape::kSeek : ::wam::tape::Tape::kPreview, target));
+  ::wam::tape::Tape::only().tag(reply_userdata);
+'''),
+        ('    if (!event || event->event_id == MPV_EVENT_NONE)\n      break;\n', 'after', '''    ::wam::tape::Tape::only().mpv(event->event_id, event->reply_userdata, event->error, [&] {
+      double place = 0;
+      core->api().mpv_get_property(core->handle(), "time-pos", MPV_FORMAT_DOUBLE, &place);
+      return place;
+    });
+'''),
+        ('  if (!acceptsPlaybackObservation())\n    return;\n  host_.updatePosition(value);\n', 'before', '  if (acceptsPlaybackObservation()) ::wam::tape::Tape::only().mpvAt(value);\n'),
+        ('  lineage.selected_audio_track_id = audio_track_id >= 0 ? audio_track_id : -1;\n', 'after', '  ::wam::tape::Tape::only().mpvAudio(audio_track_id);\n'),
+        ('      case ObservedProperty::TrackListCount:\n', 'after', '        ::wam::tape::Tape::only().listed(intProperty("track-list/count").value_or(0), TAPE_TRACKS(*this), {});\n'),
     ],
     'src/qt/player_controller_audio.cpp': [
         ('  // The new session starts paused whatever was asked of it: until it reports\n', 'before', '  TAPE_MINE(this) tape.opening(source_, at, nativeId != 0 ? std::optional(nativeId) : std::nullopt);\n'),
@@ -164,13 +186,14 @@ def main():
     sys.argv = ['schema.py', str(root / 'src')]
     runpy.run_path(str(HERE.parent / 'schema.py'), run_name='__main__')
     (root / 'src/messages.blood').unlink()
-    for file, taps in TAPS.items():
+    for file in dict.fromkeys([*TAPS, *PLACES]):
+        taps = TAPS.get(file, {})
         path = root / file
         text = path.read_text()
         for place, side, new in PLACES.get(file, []):
             if text.count(place) != 1:
                 sys.exit(f'{file}: {text.count(place)} times: {place[:90]!r}')
-            text = text.replace(place, place + new if side == 'after' else new + place)
+            text = text.replace(place, {'after': place + new, 'before': new + place, 'instead': new}[side])
         who = '&player_' if 'queue' in file else 'this'
         for start, what in taps.items():
             pattern = r'\s*'.join(re.escape(word) for word in start.split()) + r'\s*\{'

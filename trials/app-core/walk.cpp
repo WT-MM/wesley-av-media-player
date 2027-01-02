@@ -9,6 +9,7 @@
 #include <deque>
 #include <limits>
 #include <map>
+#include <set>
 
 #include "play_queue.hpp"
 #include "world.hpp"
@@ -80,6 +81,12 @@ struct Run {
   bool end_due{false};       // and whether its end was due (rule 27)
   Tape* tape;
   std::string wrong{};
+  struct Job {
+    std::uint64_t number, track, translated;
+    std::string source;
+    std::set<std::uint64_t> made;
+  };
+  std::optional<Job> job{};  // the caption job that runs
   std::optional<TrackKey> text_chosen{};  // by hand, in this file
   std::optional<bool> asked{};  // where to put an export (false) or captions (true)
   std::string awaited{};  // what the last OpenEntry asked for
@@ -209,6 +216,11 @@ struct Run {
         need(ask ? ask->captions == std::is_same_v<E, event::AskCaptions> : refused(), "60, 61: neither asked where nor refused");
         if (ask) asked = ask->captions;
       }
+      if constexpr (std::is_same_v<E, event::Failed>) if (each.session == session) queue.goes_on = false;
+      // What a caption job has made so far is listed whenever its file is there.
+      if constexpr (std::is_same_v<E, event::MadeTrack>)
+        if (job && job->number == each.job && (each.track == job->track || each.track == job->translated)) job->made.insert(each.track);
+      if constexpr (std::is_same_v<E, event::JobEnded>) if (job && job->number == each.job) job.reset();
       if constexpr (std::is_same_v<E, event::AskedNowhere>) asked.reset();
       if constexpr (std::is_same_v<E, event::ExportTo>)
         if (asked == false) need(core.said<effect::StartExport>() || refused(), "61: an export neither starts nor is refused"), asked.reset();
@@ -225,6 +237,11 @@ struct Run {
         need(now.file->text == before.file->text, "41: chosen subtitles are gone with a new list");
       if (std::holds_alternative<event::ChooseText>(event.value) || std::holds_alternative<event::ToggleText>(event.value) || std::holds_alternative<event::AddText>(event.value)) text_chosen = now.file->text;
     }
+    if (const auto* start = core.said<effect::StartCaptions>()) job = Job{start->job, start->track, start->translated.value_or(0), start->order.source.name, {}};
+    if (job && now.file && now.file->source.name == job->source)
+      for (const std::uint64_t made : job->made)
+        need(std::any_of(now.file->text_tracks.begin(), now.file->text_tracks.end(), [&](const TextTrack& each) { return each.key == TrackKey{Origin::Made, made, ""}; }),
+             "62, 65: captions that were made are not listed with their file");
     for (const Effect& each : core.said())
       if (const auto* tell = std::get_if<effect::Tell>(&each.value); tell && std::holds_alternative<message::AudioRefused>(tell->message.value)) person.audio_id = now.file->audio;
     // A chosen track stays chosen: nobody but the engine can refuse it, and that is told.
