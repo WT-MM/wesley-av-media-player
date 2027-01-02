@@ -26,7 +26,7 @@ namespace app_core {
 struct Session {
   std::uint64_t number;
   std::uint64_t file;   // the one it was opened for
-  std::uint64_t start;  // the wish that its OpenSession carried
+  Place start;          // where its OpenSession said
   Settings told;
   std::optional<Live> live{};  // none until it has opened
 };
@@ -183,12 +183,13 @@ struct File {
       goesOn(e.at, 0, rate, numbers, news);
       return;
     }
-    // A place that was remembered: everything else would have been another wish.
-    if (const auto start = first ? motion.started(session.start) : std::nullopt; start && !was_open && *start >= 5) {
-      if (end() > 0 && *start > end() - 5) {
+    // A file opens elsewhere than at the start only where it was left last time.
+    const Place start = session.start.within(end());
+    if (first && motion.started(start) && !was_open && start >= 5) {
+      if (end() > 0 && start > end() - 5) {
         seek(Place(), numbers);
         if (source.local) news.say(effect::SavePosition{source.name, std::nullopt});
-      } else news.tell(message::Resumed{*start});
+      } else news.tell(message::Resumed{start});
     }
     hear(e.at, 0, news);
   }

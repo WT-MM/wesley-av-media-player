@@ -398,9 +398,8 @@ void WindowCore::settle(std::vector<Effect>& out) {
   Settings wanted = this->wanted(file);
   file.tracks.noteShown(wanted.text);
   if (!session_ || cannot(file, wanted)) {
-    const Place here = file.here();
     session_ = Session{numbers_.next(), file.number, file.motion.start(numbers_), wanted};
-    out.emplace_back(effect::OpenSession{session_->number, file.source, here, std::move(wanted)});
+    out.emplace_back(effect::OpenSession{session_->number, file.source, session_->start, std::move(wanted)});
     return;
   }
   // One that is opening hears nothing until it has opened.

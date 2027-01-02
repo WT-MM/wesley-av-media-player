@@ -117,13 +117,16 @@ class Queue {
     if (from != to && list_.move(index(from), index(to))) hand_ = Hand::ByHand;
   }
   void remove(std::uint32_t at, News& news) {
+    if (list_.size() < 2 || at >= names().size()) return;
     const bool was_current = at == current();
-    if (list_.size() < 2 || !list_.remove(index(at))) return;
+    text_.erase(names()[at]);
+    list_.remove(index(at));
     hand_ = Hand::ByHand;
     if (was_current) goTo(current(), news);
   }
   void clear() {
     if (list_.size() < 2) return;
+    std::erase_if(text_, [&](const auto& each) { return each.first != *list_.currentEntry(); });
     list_.replace({*list_.currentEntry()}, 0);
     hand_ = Hand::ByHand;
     folders_.clear();
@@ -160,7 +163,7 @@ class Queue {
   bool called_{false};  // OpenEntry asked for the current entry, and no Open has come since
   std::optional<std::string> neighbours_;  // the file whose neighbours are asked for
   std::deque<std::string> folders_;        // asked for one after the other, the first now
-  std::unordered_map<std::string, std::vector<std::string>> text_;  // subtitle files that came with an entry
+  std::unordered_map<std::string, std::vector<std::string>> text_;  // subtitle files that came with an entry that is in the list
 };
 
 }  // namespace app_core

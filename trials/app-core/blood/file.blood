@@ -195,9 +195,9 @@ pub fn File.opened(mut f: File, mut s: Session, entry: u32, at: f64, move facts:
     f.facts = .Some(move facts)
     f.motion.cut(f.end())
     f.hear_audio(asked, plays, mut news)
-    if first && f.motion.go is .Some(go) && go.wish == s.start {
+    if first && f.motion.go is .Some(go) && go.to == s.start.within(f.end()) {
         f.motion.go = .None
-        // A place that was remembered: everything else would have been another wish.
+        // A file opens elsewhere than at the start only where it was left last time.
         if !was_open && go.to >= 5.0 {
             if f.end() > 0.0 && go.to > f.end() - 5.0 {
                 f.seek(START, mut ids)

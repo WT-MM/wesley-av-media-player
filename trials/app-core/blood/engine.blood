@@ -5,8 +5,8 @@ pub struct Session {
     number: u64
     /// Of the file it was opened for.
     file: u64
-    /// The wish that its `OpenSession` carried: where to start.
-    start: u64
+    /// Where its `OpenSession` said to start.
+    start: Place
     told: Settings
     /// None until it has opened.
     live: Option<Live>
@@ -66,14 +66,12 @@ fn serve(move session: Option<Session>, mut f: File, move wanted: Settings, mut 
     s
 }
 
-/// A new session starts where the file is now. That is a move like any other, and `Opened` answers it;
-/// but not if a finger holds the file elsewhere, for it may still be called off.
+/// A new session starts where the file is, or would be without a finger on it, for that may still
+/// be called off. It is a move like any other, and `Opened` answers it.
 fn open(mut f: File, move wanted: Settings, mut ids: Numbers, mut out: Vec<Effect>) -> Session {
     let number = ids.next()
-    let start = ids.next()
-    let here = f.here()
-    let rest = f.motion.rest()
-    f.motion.go = .Some(Go { to: rest, step: .None, wish: if rest == here { start } else { ids.next() } })
-    out.push(.OpenSession { session: number, source: f.source.clone(), at: here, settings: wanted.clone() })
+    let start = f.motion.rest()
+    f.motion.go = .Some(Go { to: start, step: .None, wish: ids.next() })
+    out.push(.OpenSession { session: number, source: f.source.clone(), at: start, settings: wanted.clone() })
     Session { number, file: f.number, start, told: wanted, live: .None }
 }

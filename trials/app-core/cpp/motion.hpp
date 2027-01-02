@@ -84,17 +84,17 @@ class Motion {
   }
   void callOff() { drag_.reset(); }
 
-  // A new session starts here. That is a move like any other, and `Opened` answers it; but not
-  // if a finger holds the file elsewhere, for it may still be called off. Answers its wish.
-  [[nodiscard]] std::uint64_t start(Numbers& numbers) {
-    const std::uint64_t start = numbers.next();
-    go_ = Go{rest(), 0, rest() == here() ? start : numbers.next()};
-    return start;
+  // A new session starts where the file is, or would be without a finger on it, for that may
+  // still be called off. It is a move like any other, and `Opened` answers it.
+  [[nodiscard]] Place start(Numbers& numbers) {
+    go_ = Go{rest(), 0, numbers.next()};
+    return go_->to;
   }
-  // The place where it started, if nothing else was wished since.
-  [[nodiscard]] std::optional<Place> started(std::uint64_t start) {
-    if (!go_ || go_->wish != start) return std::nullopt;
-    return std::exchange(go_, std::nullopt)->to;
+  // Whether the session started where the file ought to be by now.
+  [[nodiscard]] bool started(Place at) {
+    if (!go_ || go_->to != at) return false;
+    go_.reset();
+    return true;
   }
   // The answer to a seek or step. Only the newest ends the wait.
   void answered(const Live& by, std::uint64_t seek) {
