@@ -116,7 +116,7 @@ priv fn print(c: Core, t: Toy) -> Vec<u8> {
     let .Some(s) = c.w.session else { return [] }
     let .Some(f) = c.file else { return [] }
     let m = f.motion
-    let live = s.live ?? Live.new()
+    let live = s.live ?? Live.new(.None)
     s.told.pack(mut out)
     let go: u64 = if m.go is .Some(g) { (if g.wish == live.go { 1 } else if g.wish == s.start { 2 } else { 3 }) + (if g.step.is_some() { 4 } else { 0 }) } else { 0 }
     let to: f64 = if m.go is .Some(g) { g.to } else { 0.0 }

@@ -1,0 +1,7 @@
+Package {
+    name: "core"
+    version: "0.1.0"
+    entry: "core.main"
+    ffi: Ffi { symbols: ["app_core_*"] }
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

@@ -76,7 +76,7 @@ pub fn Motion.drag_to(mut m: Motion, to: Place, mut ids: Numbers) {
     if m.play is .Over(_) { m.play = .Over(false) }
 }
 
-/// What an engine was given. Another one has been given nothing, and gets it all.
+/// What an engine was given and has answered. Another one starts with nothing, and gets it all.
 @derive(Copy, Eq) pub struct Live {
     /// The wish of the last move, and its number on the way to the engine.
     go: u64
@@ -84,8 +84,10 @@ pub fn Motion.drag_to(mut m: Motion, to: Place, mut ids: Numbers) {
     /// The wish of the last drag it was asked to draw, and the preview it owes.
     drag: u64
     preview: Option<u64>
+    /// The audio track it was asked for last, once it has said what plays.
+    audio: Option<u64>
 }
-pub fn Live.new() -> Live { Live { go: 0, seek: 0, drag: 0, preview: .None } }
+pub fn Live.new(audio: Option<u64>) -> Live { Live { go: 0, seek: 0, drag: 0, preview: .None, audio } }
 
 /// The move that this engine has not been given.
 pub fn Live.move_due(mut l: Live, m: Motion, session: u64, mut ids: Numbers) -> Option<Effect> {

@@ -19,7 +19,7 @@ pub linear struct Job {
 /// What the panel is open for. The order is made when it is asked for.
 pub enum Asked {
     Export { order: ExportOrder }
-    Captions { order: CaptionOrder, audio: Option<u64> }
+    Captions { order: CaptionOrder }
 }
 
 /// The only way to get a job.
@@ -47,7 +47,7 @@ pub fn export_to(mut asked: Option<Asked>, mut job: Option<Job>, move path: str,
 pub fn captions_to(mut asked: Option<Asked>, mut job: Option<Job>, move path: str, mut ids: Numbers, mut news: core.news.News) fails { Why } {
     let .Some(was) = asked.take() else { return }
     match move was {
-        .Captions { order, audio } => {
+        .Captions(order) => {
             let number = ids.next()
             let track = ids.next()
             let makes: Vec<Promise> = [Promise { track, of: .None, offer: true }]
@@ -57,7 +57,7 @@ pub fn captions_to(mut asked: Option<Asked>, mut job: Option<Job>, move path: st
                 translated = .Some(second)
                 makes.push(Promise { track: second, of: .Some(made_key(track)), offer: true })
             }
-            start(mut job, number, order.source.name, .Captions, audio, move makes)?
+            start(mut job, number, order.source.name, .Captions, order.audio, move makes)?
             news.caption(number, track, translated, move order, move path)
         }
         other => { asked = .Some(move other) }
@@ -90,8 +90,7 @@ pub fn File.translate(mut f: File, prefs: Prefs, mut job: Option<Job>, move to: 
     let number = ids.next()
     let track = ids.next()
     start(mut job, number, f.source.name, .Translation, .None, [Promise { track, of: .Some(shown.key.clone()), offer: true }])?
-    let place = if f.pick(shown.key) is .File(t) { t.place } else { 0 }
-    news.translate(number, track, TranslateOrder { source: f.source.clone(), text: shown.key, place, language: shown.language, to })
+    news.translate(number, track, TranslateOrder { source: f.source.clone(), text: shown.key, language: shown.language, to })
 }
 
 /// A person chose subtitles for this file: nothing that its job makes is shown by itself any more.

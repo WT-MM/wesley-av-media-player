@@ -182,11 +182,12 @@ pub fn File.opened(mut f: File, mut s: Session, entry: u32, at: f64, move facts:
     let asked = if first { s.told.audio } else { facts.audio_asked }
     let plays = facts.audio
     let was_open = f.facts.is_some()
-    s.live = .Some(Live.new())
-    f.facts = .Some(move facts)
+    s.live = .Some(Live.new(asked))
     let next = !first && entry > f.entry
     f.entry = entry
     if next { f.start_entry(place(at) ?? START) }
+    if facts.engine is .Native { f.tracks.listed = .None }
+    f.facts = .Some(move facts)
     f.motion.cut(f.end())
     f.hear_audio(asked, plays, mut news)
     if first && f.motion.go is .Some(go) && go.wish == s.start {

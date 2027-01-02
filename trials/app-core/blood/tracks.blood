@@ -23,8 +23,8 @@ fn put(mut list: Vec<Spoken>, track: Option<u64>, move code: str) {
 }
 
 /// What was read, added or made for a file. The same file opened again gets it.
-pub struct Kept { lists: Option<Lists>, added: Vec<Added>, heard: Vec<Spoken> }
-pub fn Kept.new() -> Kept { Kept { lists: .None, added: [], heard: [] } }
+pub struct Kept { read: Lists, added: Vec<Added>, heard: Vec<Spoken> }
+pub fn Kept.new() -> Kept { Kept { read: Lists.new(), added: [], heard: [] } }
 
 /// Subtitles that were chosen, or none. A place counts only where there is no id.
 @derive(Eq) pub enum Pick {
@@ -40,8 +40,8 @@ pub fn Kept.new() -> Kept { Kept { lists: .None, added: [], heard: [] } }
 
 /// All about tracks that an entry of a playlist takes with it.
 pub struct Choices {
-    /// What the engine lists. The reader's lists, if there are any, count instead.
-    listed: Lists
+    /// What the engine lists. Without it, what was read counts.
+    listed: Option<Lists>
     captions: bool
     /// Chosen by a person, one after the other, each once. The last one counts; none: automatic.
     picks: Vec<Pick>
@@ -53,7 +53,7 @@ pub struct Choices {
     spoken: Vec<Spoken>
 }
 pub fn Choices.new(move picks: Vec<Pick>, move audio: Option<TrackPlace>) -> Choices {
-    Choices { listed: Lists.new(), captions: false, picks, last_shown: .None, audio, auto: .Untried, plays: .None, spoken: [] }
+    Choices { listed: .None, captions: false, picks, last_shown: .None, audio, auto: .Untried, plays: .None, spoken: [] }
 }
 
 fn Choices.pick(c: Choices) -> Option<view Pick> {
@@ -88,7 +88,7 @@ fn Added.is_key(a: Added, key: TrackKey) -> bool {
     }
 }
 
-pub fn File.lists(f: File) -> view Lists { match f.kept.lists { .Some(lists) => lists, .None => f.tracks.listed } }
+pub fn File.lists(f: File) -> view Lists { match f.tracks.listed { .Some(lists) => lists, .None => f.kept.read } }
 fn File.audio_ids(f: File) -> Vec<u64> { [t.id for t in f.lists().audio] }
 fn File.text_ids(f: File) -> Vec<u64> { [t.key.id for t in f.lists().text] }
 
@@ -199,9 +199,7 @@ pub fn File.audio_wish(f: File) -> Option<u64> {
     }
     if f.tracks.auto is .Asked(id) { .Some(id) } else { .None }
 }
-/// Rule 40, when it is known what the engine plays by itself.
 fn File.try_audio(mut f: File) {
-    if !(f.tracks.auto is .Untried) || f.audio_wish().is_some() { return }
     let all = f.lists().audio
     let .Some(plays) = f.tracks.plays else { return }
     let .Some(own) = all.find_index { t => t.id == plays } else { return }
@@ -215,22 +213,30 @@ fn File.audio_place(f: File) -> Option<TrackPlace> {
     if f.tracks.plays is .Some(id) { .Some(TrackPlace { id, place: 0 }.among(f.audio_ids()) ?? TrackPlace { id, place: 0 }) } else { .None }
 }
 
-/// The engine says what plays, and which wish that answers (rule 43c).
+/// The engine says what plays, and which wish that answers.
 fn File.hear_audio(mut f: File, asked: Option<u64>, plays: Option<u64>, mut news: core.news.News) {
-    let before = f.tracks.plays
-    f.tracks.plays = plays
+    let before = std.mem.replace(mut f.tracks.plays, plays)
     if before.is_none() {
         for s in mut f.tracks.spoken { if s.track.is_none() { s.track = plays } }
     }
-    let .Some(id) = asked else { return }
-    if f.audio_wish() != asked { return }
-    let chosen = f.tracks.audio.is_some()
-    if plays == asked {
-        if chosen && before.is_some() && before != plays { news.tell(.AudioNow(id)) }
-    } else if chosen {
+    if f.tracks.audio.is_some() && f.audio_wish() == asked && plays == asked && plays is .Some(id) && before.is_some() && before != plays {
+        news.tell(.AudioNow(id))
+    }
+}
+/// What follows from the engine's answer and the list, whichever came last: a track may
+/// be refused (rule 43c), or the engine's own may not be the one to play (rule 40).
+pub fn File.weigh_audio(mut f: File, answered: Option<u64>, mut news: core.news.News) {
+    if f.audio_wish() is .Some(id) {
+        if answered != .Some(id) || f.tracks.plays == .Some(id) { return }
+        let .Some(chosen) = f.tracks.audio else {
+            f.tracks.auto = .Refused
+            return
+        }
+        // One that is not in the list may be known to the other engine.
+        if chosen.among(f.audio_ids()).is_none() { return }
         news.tell(.AudioRefused(id))
         f.tracks.audio = f.audio_place()
-    } else { f.tracks.auto = .Refused }
+    } else if f.tracks.auto is .Untried { f.try_audio() }
 }
 
 pub fn File.caption_language(f: File) -> str {
@@ -257,7 +263,8 @@ fn File.stored(f: File, pick: Pick) -> Option<TextMemory> {
         }
     }
 }
-/// The choice of subtitles for the record. Captions that have no file yet leave the one before them.
+/// The choice of subtitles for the record. Captions that have no file yet, and what is made
+/// from them, leave the one before them.
 fn File.stored_text(f: File) -> TextMemory {
     let i = f.tracks.picks.len()
     while i > 0 {

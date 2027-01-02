@@ -29,7 +29,7 @@ fn Session.cannot(s: Session, f: File, wanted: Settings) -> bool {
     if s.file != f.number { return true }
     let .Some(facts) = f.facts else { return false }
     if s.live.is_none() || facts.live { return false }
-    wanted.device != s.told.device || wanted.audio.is_some() && wanted.audio != f.tracks.plays
+    wanted.device != s.told.device || wanted.audio.is_some() && wanted.audio != s.told.audio && wanted.audio != f.tracks.plays
 }
 
 /// Brings the engine to what is wished. Nothing else talks to it, and every
@@ -42,7 +42,6 @@ pub fn settle(mut w: Window, mut file: Option<File>, mut out: Vec<Effect>) {
             if session.is_some() { out.push(.StopSession) }
         }
         .Some(f) => {
-            if session is .Some(s) && s.live.is_some() { f.try_audio() }
             let wanted = f.wanted(w)
             w.session = .Some(serve(move session, mut f, move wanted, mut w.ids, mut out))
             if f.text(w.prefs) is .Some(shown) { f.tracks.last_shown = .Some(move shown) }
@@ -59,6 +58,7 @@ fn serve(move session: Option<Session>, mut f: File, move wanted: Settings, mut 
     let .Some(live) = s.live else { return s }
     if live.move_due(f.motion, s.number, mut ids) is .Some(go) { out.push(move go) }
     if wanted != s.told {
+        if wanted.audio != s.told.audio { live.audio = .None }
         out.push(.Apply { session: s.number, settings: wanted.clone() })
         s.told = move wanted
     }
