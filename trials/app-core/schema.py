@@ -106,6 +106,7 @@ enum Event {
   QueueShuffle { seed: u64 }
   QueueRepeat { mode: Repeat }
   QueueRestore { names: Vec<str>, current: u32 }
+  StopAfter { on: bool }
   // Jobs
   AskExport
   ExportTo { path: str }
@@ -185,7 +186,7 @@ enum Phase { Opening, Reopening, Ready }
 enum JobKind { Export, Captions, Translation }
 struct Shown {
   source: Source, phase: Phase, engine: Option<Engine>, entry: u32
-  playing: bool, ended: bool, position: f64, duration: f64, width: f64, height: f64, hdr: bool
+  playing: bool, ended: bool, stop_after: bool, position: f64, duration: f64, width: f64, height: f64, hdr: bool
   audio: Option<u64>, audio_wanted: Option<u64>, audio_tracks: Vec<AudioTrack>
   text: Option<TrackKey>, text_tracks: Vec<TextTrack>, text_delay: f64
   audio_delay: f64, can_delay_audio: bool, can_deinterlace: bool

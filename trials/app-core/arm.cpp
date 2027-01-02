@@ -280,7 +280,7 @@ void Core::judge(const Event& event, const std::optional<Told>& before) {
   if (now.picture != file.picture) return fail("57: the engine was not told the picture");
   const bool loops = std::holds_alternative<loop::Between>(file.loop.value);
   const bool repeats = view_.repeat == Repeat::One || (view_.repeat == Repeat::All && view_.queue.size() == 1);
-  if (now.repeat != (repeats && !loops)) return fail("32: the engine was not told to repeat");
+  if (now.repeat != (repeats && !loops && !file.stop_after)) return fail("32, 68b: the engine was not told to repeat, or not to");
   if (!now.paused && !file.playing) return fail("13: the engine runs, and the file is shown paused");
   if (now.paused && file.playing && !dragging_) return fail("13: the engine is paused, and the file is shown playing");
   if (!now.paused && dragging_) return fail("13: the engine runs during a drag");

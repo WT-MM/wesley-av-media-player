@@ -430,6 +430,7 @@ class Today {
 
   // ---- Queue
 
+  void on(const event::StopAfter&) {}  // today has no such thing
   void on(const event::Next&) { expected_.clear(), static_cast<void>(queue_.next()); }
   void on(const event::Previous&) { expected_.clear(), static_cast<void>(queue_.previous()); }
   void on(const event::Jump& e) { expected_.clear(), static_cast<void>(queue_.jumpTo(static_cast<int>(std::min<std::uint32_t>(e.index, INT32_MAX)))); }

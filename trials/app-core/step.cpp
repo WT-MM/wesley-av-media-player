@@ -12,10 +12,10 @@ namespace {
 enum Part : unsigned {
   kName = 1, kFacts = 2, kPlay = 4, kPosition = 8, kAudio = 16, kText = 32, kDelays = 64, kLoop = 128, kPicture = 256,
   kEdit = 512, kLanguage = 1024, kLevels = 2048, kQueue = 4096, kRepeat = 8192, kJob = 16384, kFormat = 32768, kPhase = 65536,
-  kChapters = 1 << 17,
+  kChapters = 1 << 17, kStop = 1 << 18,
 };
 constexpr const char* const kParts[] = {"name", "facts", "playing", "position", "audio", "subtitles", "delays", "loop", "picture",
-                                        "edit", "languages", "levels", "queue", "repeat", "job", "format", "phase", "chapters"};
+                                        "edit", "languages", "levels", "queue", "repeat", "job", "format", "phase", "chapters", "stop after"};
 
 bool near(double a, double b) { return std::abs(a - b) < 1e-9 || a == b; }
 
@@ -44,6 +44,7 @@ unsigned changed(const View& a, const View& b) {
   mark(x.edit_from == y.edit_from && x.edit_to == y.edit_to && x.edit_speed == y.edit_speed && x.edit_pitch == y.edit_pitch && x.crop == y.crop, kEdit);
   mark(x.caption_language == y.caption_language && x.heard_language == y.heard_language, kLanguage);
   mark(x.chapters == y.chapters, kChapters);
+  mark(x.stop_after == y.stop_after, kStop);
   return parts;
 }
 
@@ -92,6 +93,7 @@ struct Step {
     need(is()->phase == Phase::Opening, "words: a new file is not Opening");
     const double at = std::isfinite(e.resume) && e.resume >= 5 ? e.resume : 0;
     need(near(is()->position, at) && open && near(open->at, at), "3: starts at the wrong place");
+    need(!is()->stop_after, "68a: a new file has it on");
     need(is()->edit_from == 0 && !is()->edit_to && is()->edit_speed == 1 && is()->edit_pitch && is()->crop == Crop{0, 0, 1, 1},
          "58: the edit does not start fresh");
     need(is()->picture.deinterlace == false, "54: deinterlacing is remembered");
@@ -323,6 +325,7 @@ struct Step {
   void on(const event::QueueRepeat& e) { may = kRepeat | kQueue; need(after.repeat == e.mode, "47: the repeat mode is not what was chosen"); }
   void on(const event::AtEndChosen&) { may = kRepeat; }
   void on(const event::Folder&) { queue(); }
+  void on(const event::StopAfter& e) { if (file()) { may = kStop; need(is()->stop_after == e.on, "68: it is not what was asked"); } }
 
   void on(const event::AskExport&) { may = kJob; }
   void on(const event::ExportTo&) { may = kJob; }
@@ -438,12 +441,14 @@ struct Step {
   }
   // Rule 27: the end counts, now or after all.
   void ended() {
-    may = kPlay | kPosition | kQueue;
-    if (!was()->playing) return need(!is()->playing && !effect<effect::Seek>() && !effect<effect::OpenEntry>(), "27: a paused file goes on at the end");
+    may = kPlay | kPosition | kQueue | kStop;
+    if (!was()->playing) return need(!is()->playing && !effect<effect::Seek>() && !effect<effect::OpenEntry>() && is()->stop_after == was()->stop_after, "27: a paused file goes on at the end");
+    need(is()->stop_after == (was()->stop_after && is()->playing), "68c: it stays on after it has stopped the file, or goes before");
     need(!is()->playing || effect<effect::Seek>(), "27: still playing after the end");
     if (const auto* loop = std::get_if<loop::Between>(&was()->loop.value); loop && !dragging && told->seek == 0 && was()->position >= loop->a &&
                                                                             (was()->position < loop->b || (was()->duration > 0 && loop->b >= was()->duration - 0.05)))
       need(effect<effect::Seek>() && near(effect<effect::Seek>()->to, loop->a), "27, 31: the end does not go back to the loop");
+    else if (was()->stop_after && !std::holds_alternative<loop::Between>(was()->loop.value)) need(is()->ended && !effect<effect::Seek>() && !effect<effect::OpenEntry>(), "68: the file does not stop at its end");
     else if (after.repeat == Repeat::One && !std::holds_alternative<loop::Between>(was()->loop.value)) need(effect<effect::Seek>() && effect<effect::Seek>()->to == 0, "27: the file does not repeat");
     need(is()->playing || is()->ended, "27: stopped but not ended");
   }

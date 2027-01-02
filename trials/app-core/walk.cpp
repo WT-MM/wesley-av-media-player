@@ -209,7 +209,7 @@ struct Run {
       if constexpr (std::is_same_v<E, event::Ended> || std::is_same_v<E, event::SeekFailed> || std::is_same_v<E, event::DragEnd>) {
         // Rule 27: nothing took it back to its start, so the queue has its turn.
         const bool over = before.file && !before.file->ended && before.file->playing && now.file && now.file->ended && (std::is_same_v<E, event::Ended> || end_due);
-        const bool goes = over && (queue.by_hand || before.repeat == Repeat::All || person.prefs.at_end == AtEnd::Next);
+        const bool goes = over && !before.file->stop_after && (queue.by_hand || before.repeat == Repeat::All || person.prefs.at_end == AtEnd::Next);
         need((core.said<effect::OpenEntry>() != nullptr) == (goes && queue.list.nextIndex() >= 0), "27, 44: the next entry is not asked for, or unasked");
         if (over) queue.goes_on = goes && queue.list.nextIndex() < 0 && queue.neighbours;
         if (core.said<effect::OpenEntry>()) jump(queue.list.nextIndex());
@@ -466,6 +466,7 @@ void Run::perform(const Act& act) {
       if (at_rest && (std::holds_alternative<event::Drag>(chosen.value) || std::holds_alternative<event::Ended>(chosen.value))) return;
       return send(chosen);
     }
+    case 77: return send(event::StopAfter{a % 3 != 0});
     default: if (a % 6 == 0) rest(); return;
   }
 }
