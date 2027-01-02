@@ -257,15 +257,16 @@ elif case == 'cutoff':
     cuts = {'first': (starts[len(starts) // 2] + 1) * 188, 'middle': (starts[len(starts) * 2 // 3] + 3) * 188 + 77, 'any': len(data) * 7 // 10 + 5}
     pieces = {name: data[:size] for name, size in cuts.items()}
     # And of a recording whose sound ends two seconds before its picture: in the
-    # last of the sound, and in the silence after it.
+    # last packet of sound, which comes at the very end, and in the silence.
     _, brief, ends = recording('brief.ts', 6)
     pieces |= {'last-sound': brief[:(ends[-1] + 1) * 188], 'silence': brief[:len(brief) * 9 // 10 + 5]}
+    begin = {'last-sound': 5, 'silence': 6.3}
     script = 'atend:0@1,'
     for name, piece in pieces.items():
         (clips / name).mkdir()
         (clips / name / 'a.ts').write_bytes(piece)
         shutil.copyfile(whole, clips / name / 'b.ts')
-        script += f'load:0:{clips / name / "a.ts"}@1,await:0:settled@1,report@1,gototime:0:{6.3 if name == "silence" else 3}@200,play:0@1,report@4500,'
+        script += f'load:0:{clips / name / "a.ts"}@1,await:0:settled@1,report@1,gototime:0:{begin.get(name, 3)}@200,play:0@1,report@4500,'
     _, reports, samples = run(f'{case}-stop', whole, 'await:0:settled@1,' + script + 'quit@1', ms=60000)
     rows = windows(reports)
     check(all(s['backend'] == 'native' for s in samples if s['session_epoch']), 'plays on the native route')
